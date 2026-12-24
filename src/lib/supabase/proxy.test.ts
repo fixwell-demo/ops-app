@@ -1,7 +1,8 @@
 import type { CookieMethodsServer } from '@supabase/ssr';
-import { AuthRetryableFetchError } from '@supabase/supabase-js';
+import { AuthApiError, AuthRetryableFetchError } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthUnavailableError } from './auth-fetch';
 import { updateSession } from './proxy';
 
 const { getClaims, getSession, createServerClient } = vi.hoisted(() => ({
@@ -61,14 +62,23 @@ describe('updateSession', () => {
     await expect(updateSession(request, response)).resolves.toMatchObject({ userId: null });
   });
 
-  it('throws when the auth service does not answer, rather than reporting no user', async () => {
-    getClaims.mockResolvedValue({
-      data: null,
-      error: new AuthRetryableFetchError('Bad Gateway', 502),
-    });
+  it.each([
+    new AuthRetryableFetchError('Bad Gateway', 502),
+    new AuthApiError('Too many requests', 429, 'over_request_rate_limit'),
+  ])('throws for %o, rather than reporting no user', async (error) => {
+    getClaims.mockResolvedValue({ data: null, error });
     const { request, response } = run();
 
-    await expect(updateSession(request, response)).rejects.toThrow('Bad Gateway');
+    await expect(updateSession(request, response)).rejects.toThrow(AuthUnavailableError);
+  });
+
+  it('gives the client a fetch of its own', async () => {
+    getClaims.mockResolvedValue({ data: null, error: null });
+    const { request, response } = run();
+
+    await updateSession(request, response);
+
+    expect(createServerClient.mock.calls[0]?.[2]).toHaveProperty('global.fetch');
   });
 
   it('writes refreshed cookies and cache headers to the browser and the renderer', async () => {

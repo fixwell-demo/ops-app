@@ -2,11 +2,25 @@ import type { ReactNode } from 'react';
 import { AppNav, type NavItem } from '@/components/app-nav';
 import { Button } from '@/components/ui/button';
 import { can, ROLE_LABELS } from '@/lib/auth/permissions';
-import { requireSession } from '@/lib/auth/session';
+import { requireSession, type SessionContext } from '@/lib/auth/session';
+import { AuthUnavailableNotice } from '@/components/auth-unavailable';
+import { AuthUnavailableError } from '@/lib/supabase/auth-fetch';
 import { signOut } from './actions';
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
-  const { companyName, displayName, role } = await requireSession();
+  let session: SessionContext;
+  try {
+    session = await requireSession();
+  } catch (error) {
+    // The proxy answers 503 first; this is for an outage that starts after its check.
+    if (!(error instanceof AuthUnavailableError)) throw error;
+    return (
+      <main>
+        <AuthUnavailableNotice />
+      </main>
+    );
+  }
+  const { companyName, displayName, role } = session;
 
   const items: NavItem[] = [];
   if (can(role, 'inquiry:read')) items.push({ href: '/inquiries', label: 'Inquiries' });

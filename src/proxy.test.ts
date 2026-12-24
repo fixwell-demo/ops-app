@@ -172,48 +172,16 @@ describe('route protection', () => {
     });
   });
 
-  describe('when the session check hangs', () => {
-    beforeEach(() => {
-      vi.useFakeTimers();
-      vi.mocked(updateSession).mockReturnValue(new Promise(() => {}));
-      vi.spyOn(console, 'error').mockImplementation(() => {});
+  it('sends the rotated session on the 503 when the check still could not finish', async () => {
+    vi.mocked(updateSession).mockImplementation(async (_request, response) => {
+      response.cookies.set('sb-session', 'rotated');
+      return { response, userId: null, unavailable: true };
     });
 
-    afterEach(() => {
-      vi.useRealTimers();
-    });
+    const response = await run('/jobs');
 
-    const after = async (path: string, ms: number) => {
-      const settled = vi.fn();
-      const pending = run(path);
-      void pending.then(settled);
-      await vi.advanceTimersByTimeAsync(ms);
-      return { pending, settled };
-    };
-
-    it('waits for 3 seconds, then answers 503 on a protected path', async () => {
-      const { pending, settled } = await after('/jobs', 2999);
-      expect(settled).not.toHaveBeenCalled();
-
-      await vi.advanceTimersByTimeAsync(1);
-
-      await expectUnavailable(await pending);
-    });
-
-    it('then serves a public path', async () => {
-      const { pending } = await after('/', 3000);
-
-      expect((await pending).status).toBe(200);
-    });
-  });
-
-  it('leaves no timer behind when the check answers in time', async () => {
-    vi.useFakeTimers();
-
-    await run('/jobs');
-
-    expect(vi.getTimerCount()).toBe(0);
-    vi.useRealTimers();
+    expect(response.status).toBe(503);
+    expect(response.headers.get('set-cookie')).toContain('sb-session=rotated');
   });
 
   it('still serves a public path with the policy when Supabase is not configured', async () => {

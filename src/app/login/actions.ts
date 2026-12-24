@@ -8,6 +8,7 @@ import type { ActionResult } from '@/lib/action-result';
 import { safeNextPath } from '@/lib/auth/next-path';
 import { roleHome } from '@/lib/auth/permissions';
 import { loadSessionContext, type Role } from '@/lib/auth/session';
+import { clientAddress } from '@/lib/client-address';
 import { createRateLimiter } from '@/lib/rate-limit';
 import { createClient } from '@/lib/supabase/server';
 import { loginSchema, nextParamSchema } from './schemas';
@@ -23,12 +24,6 @@ const LIMITED: ActionResult = {
   error: 'Too many attempts. Try again in a few minutes.',
 };
 const BUSY: ActionResult = { ok: false, error: 'Sign-in is busy right now. Try again shortly.' };
-
-/** The first x-forwarded-for hop; without one, everybody shares a key. */
-async function clientKey(): Promise<string> {
-  const forwarded = (await headers()).get('x-forwarded-for');
-  return forwarded?.split(',')[0]?.trim().slice(0, 64) || 'unknown';
-}
 
 /** Only a 4xx other than "too many requests" says anything about the credentials. */
 function isUnavailable(error: AuthError): boolean {
@@ -59,17 +54,23 @@ async function authenticate(credentials: {
     return unavailable(error instanceof Error ? error.name : 'unknown error');
   }
 
+  // Signed in but not let in: the session cookie must not stay. Local scope, because other
+  // people may be using the same account.
+  const signOutAgain = () =>
+    supabase.auth.signOut({ scope: 'local' }).catch(() => {
+      console.error('Sign out after a refused sign-in failed');
+    });
+
   try {
     const session = await loadSessionContext(supabase);
     if (session) return { role: session.role };
   } catch (error) {
-    console.error('Sign in failed:', error instanceof Error ? error.message : error);
+    // The password was right; whether the account may come in is not known.
+    const busy = unavailable(error instanceof Error ? error.message : 'unknown error');
+    await signOutAgain();
+    return busy;
   }
-  // Signed in but not let in: the session cookie must not stay. Local scope, because other
-  // people may be using the same account.
-  await supabase.auth.signOut({ scope: 'local' }).catch(() => {
-    console.error('Sign out after a refused sign-in failed');
-  });
+  await signOutAgain();
   return 'refused';
 }
 
@@ -89,7 +90,7 @@ export async function signIn(
     };
   }
 
-  const key = await clientKey();
+  const key = clientAddress(await headers());
   if (!attempts.check(key).allowed || !failures.check(key).allowed) return LIMITED;
 
   const result = await authenticate(parsed.data);

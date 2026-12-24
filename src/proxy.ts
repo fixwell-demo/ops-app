@@ -26,24 +26,17 @@ function supabaseUrl(): string | undefined {
   }
 }
 
-// An unreachable auth server makes the refresh retry for far longer than a visitor waits.
-const SESSION_TIMEOUT_MS = 3000;
-
 async function checkSession(request: NextRequest, response: NextResponse) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('timed out')), SESSION_TIMEOUT_MS);
-  });
-
   try {
-    const session = await Promise.race([updateSession(request, response), timeout]);
-    return { ...session, failed: false };
+    // Awaited to the end, however long it is: a refresh that is walked away from can still
+    // succeed, and then the new session is written to a response nobody sends. The requests
+    // inside have their own time limit.
+    const session = await updateSession(request, response);
+    return { ...session, failed: session.unavailable ?? false };
   } catch (error) {
     // Fail closed: without a verified user, protected pages are not served.
     console.error('Session check failed:', error instanceof Error ? error.message : error);
     return { response, userId: null, failed: true };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -80,7 +73,7 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   // Actions check the caller themselves. Sign-out has to run without a session, to drop the
   // cookie, and a redirect would replay the POST at /login.
   if (isActionRequest(request)) return response;
-  if (failed) return unavailable(csp);
+  if (failed) return carryOver(response, unavailable(csp));
 
   const login = new URL('/login', request.url);
   login.searchParams.set('next', `${pathname}${search}`);

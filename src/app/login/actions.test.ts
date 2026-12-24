@@ -130,11 +130,14 @@ describe('signIn', () => {
     await expect(submit(credentials)).rejects.toThrow('redirect:');
   });
 
-  it('signs out again when the membership lookup throws after signing in', async () => {
+  it('signs out again and says busy when the membership lookup throws', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(query, 'maybeSingle').mockRejectedValue(new Error('database away'));
 
-    expect(await submit(credentials)).toEqual(GENERIC);
+    // More often than the failure limit: none of these counts as a failure.
+    for (let i = 0; i < 7; i++) expect(await submit(credentials)).toEqual(BUSY);
+
+    expect(signOut).toHaveBeenCalledTimes(7);
     expect(signOut).toHaveBeenCalledWith({ scope: 'local' });
     expect(redirect).not.toHaveBeenCalled();
   });
@@ -182,14 +185,14 @@ describe('signIn', () => {
     expect(await submit(credentials)).toEqual(LIMITED);
   });
 
-  it('limits by the first x-forwarded-for entry', async () => {
+  it('limits by the last x-forwarded-for entry', async () => {
     wrongPassword();
-    fromIp('198.51.100.1, 10.0.0.1');
+    fromIp('10.0.0.1, 198.51.100.1');
     for (let i = 0; i < 5; i++) await submit(credentials);
 
-    fromIp('198.51.100.1, 10.0.0.2');
+    fromIp('10.0.0.2, 198.51.100.1');
     expect(await submit(credentials)).toEqual(LIMITED);
-    fromIp('198.51.100.2, 10.0.0.1');
+    fromIp('10.0.0.1, 198.51.100.2');
     expect(await submit(credentials)).toEqual(GENERIC);
   });
 

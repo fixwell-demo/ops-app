@@ -2,6 +2,8 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { roleHome } from '@/lib/auth/permissions';
 import { getSessionContext } from '@/lib/auth/session';
+import { AuthUnavailableError } from '@/lib/supabase/auth-fetch';
+import { AuthUnavailableNotice } from '@/components/auth-unavailable';
 import { LoginForms } from './login-forms';
 import { nextParamSchema } from './schemas';
 
@@ -12,8 +14,12 @@ export default async function LoginPage({
 }: {
   searchParams: Promise<{ next?: string | string[] }>;
 }) {
-  const session = await getSessionContext();
-  if (session) redirect(roleHome(session.role));
+  // Without an answer the form is still shown: nobody is redirected, so nothing loops.
+  const session = await getSessionContext().catch((error: unknown) => {
+    if (error instanceof AuthUnavailableError) return 'unavailable' as const;
+    throw error;
+  });
+  if (session && session !== 'unavailable') redirect(roleHome(session.role));
 
   const next = nextParamSchema.parse((await searchParams).next);
 
@@ -23,6 +29,7 @@ export default async function LoginPage({
       <p className="mt-2 text-slate-700">
         Use a demo login below, or type one into the form. Each company sees only its own data.
       </p>
+      {session === 'unavailable' && <AuthUnavailableNotice />}
       <LoginForms next={next} />
     </main>
   );

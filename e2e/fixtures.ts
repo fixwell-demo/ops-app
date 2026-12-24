@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
 
 export { expect, type Page } from '@playwright/test';
@@ -18,11 +19,17 @@ export async function gotoNotFound(page: Page, path: string): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
 }
 
+/** A made-up address in a /64 of its own, which is what the limits count IPv6 callers by. */
+function addressFor(testId: string): string {
+  const hex = createHash('sha256').update(testId).digest('hex');
+  return `fd00:${hex.slice(0, 4)}:${hex.slice(4, 8)}:${hex.slice(8, 12)}::1`;
+}
+
 export const test = base.extend<{ noBrowserErrors: void }>({
-  // Sign-ins are limited per client address. Every test counts as a client of its own, so that
-  // the suite does not use up one shared allowance.
+  // Sign-ins and session refreshes are limited per client address. Every test counts as a client
+  // of its own, so that the suite does not use up one shared allowance.
   extraHTTPHeaders: async ({ extraHTTPHeaders }, provide, testInfo) => {
-    await provide({ ...extraHTTPHeaders, 'x-forwarded-for': testInfo.testId });
+    await provide({ ...extraHTTPHeaders, 'x-forwarded-for': addressFor(testInfo.testId) });
   },
 
   // Fails a test if anything went wrong in the browser; CSP violations are console errors.

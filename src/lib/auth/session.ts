@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { redirect } from 'next/navigation';
 import { cache } from 'react';
 import type { Database } from '@/lib/database.types';
+import { AuthUnavailableError, isAuthUnavailable, refreshFailed } from '@/lib/supabase/auth-fetch';
 import { createClient } from '@/lib/supabase/server';
 
 export type Role = Database['public']['Enums']['member_role'];
@@ -20,14 +21,20 @@ export class ForbiddenError extends Error {
   }
 }
 
-/** The lookup behind getSessionContext, for callers that already hold a client. */
+/**
+ * The lookup behind getSessionContext, for callers that already hold a client. Throws
+ * `AuthUnavailableError` when the auth service gave no answer, which is not "signed out".
+ */
 export async function loadSessionContext(
   supabase: SupabaseClient<Database>,
 ): Promise<SessionContext | null> {
   // getClaims() verifies the token; nothing else about the caller is taken from the cookie.
-  const { data: auth } = await supabase.auth.getClaims();
+  const { data: auth, error: authError } = await supabase.auth.getClaims();
   const userId = auth?.claims.sub;
-  if (!userId) return null;
+  if (!userId) {
+    if (refreshFailed(supabase) || isAuthUnavailable(authError)) throw new AuthUnavailableError();
+    return null;
+  }
 
   // Members can read their whole team, so the filter on the user is needed.
   const { data, error } = await supabase
