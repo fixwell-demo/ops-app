@@ -30,6 +30,27 @@ and all data is made up.
 `showcase.yml` lists each feature with its live address, how to try it, and where
 its source and tests are.
 
+## Tenancy and row-level security
+
+The tenant is the company. Every table carries a `company_id`, has row-level security
+enabled, and is reachable only through explicit grants: nothing is granted to `anon`.
+What a signed-in user can read or change comes from their row in `memberships` and its
+role (`admin`, `manager`, `dispatcher`, `technician`), never from data the user can edit.
+
+| Table | Read | Create | Change | Delete |
+|---|---|---|---|---|
+| `companies` | members | nobody | admin | nobody |
+| `memberships` | members | server side only | admin (role and display name) | admin |
+| `inquiries` | admin, manager, dispatcher | admin, manager, dispatcher | admin, manager, dispatcher | admin, manager |
+| `jobs` | admin, manager, dispatcher; a technician only the jobs assigned to them | admin, manager, dispatcher | admin, manager, dispatcher; a technician only notes and the next status (assigned, in progress, done) of their own jobs | admin, manager |
+
+The schema and policies are in `supabase/migrations/`. The pgTAP tests in
+`supabase/tests/` exercise every cell of this table for every role, from both
+companies, and check that a row cannot be moved or linked across companies, and that a
+company cannot lose its last admin. The seed (`supabase/seed.sql`) creates two fictional
+companies with demo users and data. The demo accounts share a published password, so a
+trigger keeps their password, email and metadata as seeded whatever is sent to the Auth API.
+
 ## Running it locally
 
 Prerequisites: Node 22 and Docker.
