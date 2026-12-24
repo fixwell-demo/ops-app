@@ -253,6 +253,14 @@ with a read-only root filesystem (it needs a tmpfs on `/tmp` and `/app/.next/cac
 `SUPABASE_SECRET_KEY` (the web container gets that one empty); the Compose file sets the
 rest. A merge to `main` builds the image, pushes it to GHCR and deploys it.
 
+[docs/deploy.md](docs/deploy.md) is the runbook for the hosted Supabase project: the
+[rollout workflow](.github/workflows/supabase-rollout.yml), the settings in
+`deploy/hosted/`, and what to do when something goes wrong.
+
+`npm run verify:deployment` checks a deployed project from the outside, with the publishable
+key and the demo logins only: sign-in rules, grants, tenant isolation, Realtime, Storage, the
+webhook, the run log and, with `APP_URL`, the app.
+
 ## Licence
 
 MIT

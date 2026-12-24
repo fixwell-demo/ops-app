@@ -1,0 +1,190 @@
+# Connecting the hosted database
+
+The app runs at `https://app.fixwelldemo.com` and says that its database is not connected.
+These steps connect it to a hosted Supabase project. Each step says who does it: **browser**
+(the owner, in a dashboard), **laptop** (a command in a clone of this repository, signed in
+with `gh`) or **server** (a command on the server, as root).
+
+Stripe is not connected yet: there is nothing to set up for it here.
+
+## 1. Create the project (browser)
+
+1. Create an account at <https://supabase.com> and, in it, an organisation on the Free plan.
+2. Create a project in an EU region, for example Central EU (Frankfurt).
+3. Generate the database password there and keep it in a password manager.
+4. Leave the Data API enabled. The migrations set the grants themselves.
+
+## 2. Collect the values (browser)
+
+| Value | Where | Secret |
+|---|---|---|
+| Project ref | Project Settings > General, "Project ID": 20 lower-case letters | no, kept as one anyway |
+| Project URL | `https://<project ref>.supabase.co`, also shown under "Connect" | no |
+| Publishable key (`sb_publishable_...`) | Project Settings > API Keys | no |
+| Secret key named `default` (`sb_secret_...`) | Project Settings > API Keys. The function uses it; Supabase gives it to the function | yes |
+| Secret key for the server | Project Settings > API Keys: create a second secret key, named `server` | yes |
+| Database password | chosen in step 1; reset under Database > Settings | yes |
+| Access token (`sbp_...`) | <https://supabase.com/dashboard/account/tokens>: generate a token | yes |
+
+The legacy `anon` and `service_role` keys are not used.
+
+## 3. Give the values to GitHub (laptop)
+
+Each command asks for the value. Do not put a value on the command line: it would stay in the
+shell history.
+
+```sh
+gh secret set SUPABASE_ACCESS_TOKEN --env production
+gh secret set SUPABASE_DB_PASSWORD  --env production
+gh secret set SUPABASE_PROJECT_REF  --env production
+gh secret set INBOUND_HMAC_SECRET   --env production
+gh variable set SUPABASE_URL             --env production
+gh variable set SUPABASE_PUBLISHABLE_KEY --env production
+```
+
+`INBOUND_HMAC_SECRET` is new, for the hosted project only: make it with
+`openssl rand -hex 32`, store it in the password manager and paste it at the prompt. GitHub
+does not show it again, and whoever sends to the webhook needs the same value.
+
+## 4. Set what the command line cannot (browser)
+
+One setting: **Realtime > Settings**, turn **"Allow public access to channels"** off. The
+verification fails while it is on.
+
+Everything else the app depends on is pushed by the workflow from
+`deploy/hosted/supabase/config.toml`: self-signup and anonymous sign-ins off, email
+confirmations on, manual identity linking off, MFA enrolment off, the phone provider off, the
+site and redirect URLs, the auth rate limits (every sign-in and session refresh comes from the
+app server's address, hence the high `token_refresh`), the exposed API schemas (`realtime` is
+not one) and the S3 protocol off.
+
+## 5. Roll out (laptop)
+
+The workflow runs from `main`. First a dry run, which changes nothing and lists the
+migrations and the settings that differ:
+
+```sh
+gh workflow run supabase-rollout.yml -f dry_run=true -f seed=true
+gh run watch
+```
+
+Then for real, with the demo data:
+
+```sh
+gh workflow run supabase-rollout.yml -f dry_run=false -f seed=true
+gh run watch
+```
+
+It applies the migrations, checks the Realtime policies and the bucket, pushes the settings,
+sets the function's secrets, deploys the function, uploads the sample files and runs
+`scripts/verify-deployment.mjs`. The app is not connected yet, so it warns that the app checks
+are left out.
+
+`seed=true` is for a database without the demo data. If the run failed **after** "Apply the
+migrations", the data is there: run it again with `seed=false`. If the sample files are still
+missing then, step 7 uploads them.
+
+## 6. Connect the app (server, then laptop)
+
+1. **Server**: add these three names with their values to `/opt/fixwell/ops-app/.env`
+   (owner root, mode 600), for example with `sudoedit`:
+
+   ```
+   SUPABASE_URL=
+   SUPABASE_PUBLISHABLE_KEY=
+   SUPABASE_SECRET_KEY=
+   ```
+
+   `SUPABASE_SECRET_KEY` is the key named `server`. Only the nightly `reset` service receives
+   it; the Compose file blanks it for the web app.
+
+2. **Laptop**: a change to `.env` takes effect at the next deploy. Re-run the `deploy` job of
+   the latest run of CI on `main`, in the browser (Actions > CI > the run > `deploy` >
+   re-run) or:
+
+   ```sh
+   run=$(gh run list --workflow ci.yml --branch main --limit 1 --json databaseId --jq '.[0].databaseId')
+   gh run view "$run" --json jobs --jq '.jobs[] | select(.name == "deploy") | .databaseId'
+   gh run rerun --job <the number printed>
+   ```
+
+## 7. Reset once, then verify
+
+1. **Server**: run the nightly reset now, or wait for 03:00 UTC:
+
+   ```sh
+   cd /opt/fixwell/ops-app && sudo docker compose run --rm -T reset
+   ```
+
+   It prints one line with `"reset":"ok"`. It also puts the sample files back.
+
+2. **Laptop**: verify everything, the app included. Both values are public.
+
+   ```sh
+   npm ci
+   read -r SUPABASE_URL          # paste the project URL
+   read -r SUPABASE_PUBLISHABLE_KEY
+   read -rs INBOUND_HMAC_SECRET  # not shown
+   export SUPABASE_URL SUPABASE_PUBLISHABLE_KEY INBOUND_HMAC_SECRET
+   APP_URL=https://app.fixwelldemo.com npm run verify:deployment
+   ```
+
+   Every line says `ok` and the exit code is 0. Without `INBOUND_HMAC_SECRET` the signed
+   webhook checks are skipped.
+
+## 8. Keep it in step (laptop)
+
+```sh
+gh variable set SUPABASE_ROLLOUT_ENABLED   # type: true
+```
+
+This one is a repository variable, not one of the `production` environment. From then on a
+merge to `main` applies new migrations and deploys the function before the app is deployed,
+and verifies the deployment afterwards. A failed migration stops the deploy.
+
+Settings are not pushed by CI: after a change to `deploy/hosted/supabase/config.toml` or to a
+function secret, run the rollout workflow with `dry_run=false` and `seed=false`.
+
+## What to check afterwards
+
+- The login page lists the demo logins, and each company sees only its own data
+  (`/demo/rls`).
+- The next morning: the reset ran at 03:00 UTC (on the server, the reset's log shows
+  `"reset":"ok"`).
+- Browser: Advisors > Security Advisor, for warnings the local stack does not show.
+- A Free project is paused after a week without activity. The nightly reset is that activity;
+  if the project is paused all the same, restore it in the dashboard.
+
+## When something goes wrong
+
+**The verification fails.** Each line names the check. A visitor can delete a sample file or a
+job that a check uses: run the reset and verify again.
+
+**A bad migration.** Migrations only go forward. Write a new one that undoes the damage (the
+head of each migration says how), and merge it. Do not delete or edit a migration that has
+been applied: the push then refuses to run.
+
+**A bad release of the app or the function.** Revert the change in a pull request, keeping
+applied migration files, and merge it: CI deploys the app image of that commit and, with the
+rollout enabled, the function. To put back an earlier app image at once, re-run the `deploy`
+job of the earlier run of CI on `main`.
+
+## Rotating secrets
+
+**`INBOUND_HMAC_SECRET`** (laptop): make a new one, `gh secret set INBOUND_HMAC_SECRET --env
+production`, run the rollout with `dry_run=false` and `seed=false`, then give it to the
+sender. Deliveries signed with the old one are refused from the moment the function has the
+new one, so change both close together.
+
+**The server's secret key** (browser, server): create a new secret key, put it in
+`/opt/fixwell/ops-app/.env`, re-run the deploy job, then delete the old key.
+
+**The `default` secret key** (browser), only if it has leaked: delete it and at once create a
+new one named `default`, then run the rollout workflow and check that the webhook checks
+pass. The webhook answers 503 in between and senders deliver again.
+
+**The publishable key**: create a new one; `gh variable set SUPABASE_PUBLISHABLE_KEY --env
+production`; put it in the server's `.env`; re-run the deploy job; delete the old one.
+
+**The access token and the database password**: make a new one in the dashboard, set the
+GitHub secret again, then revoke the old token.
