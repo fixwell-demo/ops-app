@@ -115,7 +115,9 @@ isOneToOne: false
             [_ in never]: never
           }
           Functions: {
-            [_ in never]: never
+            "create_job_from_inquiry":
+{ Args: { "p_address": string,"p_inquiry_id": string,"p_scheduled_for"?: string,"p_title": string }; Returns: string
+                           }
           }
           Enums: {
             "inquiry_source": "form"|"email"|"voice"|"phone","inquiry_status": "new"|"in_review"|"converted"|"closed","job_status": "scheduled"|"assigned"|"in_progress"|"done"|"cancelled","member_role": "admin"|"manager"|"dispatcher"|"technician","service_type": "plumbing"|"electrical"|"cleaning"|"appliance_repair"|"other"

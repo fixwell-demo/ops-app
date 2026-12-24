@@ -1,6 +1,6 @@
 -- Schema-wide rules, so that a table or view added later cannot silently skip them.
 begin;
-select plan(29);
+select plan(35);
 select tests.create_fixture();
 
 create function pg_temp.tables_without_rls() returns setof text language sql as $$
@@ -31,6 +31,28 @@ create function pg_temp.views_bypassing_rls() returns setof text language sql as
                       where o.option_name = 'security_invoker'), false)
 $$;
 
+-- Functions in schema public can be called through the API. Those of extensions are not ours.
+create function pg_temp.public_functions() returns setof pg_proc language sql as $$
+  select p.* from pg_proc p
+  where p.pronamespace = 'public'::regnamespace
+    and not exists (select 1 from pg_depend d
+                    where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+$$;
+
+create function pg_temp.functions_bypassing_rls() returns setof text language sql as $$
+  select proname::text from pg_temp.public_functions() where prosecdef
+$$;
+
+create function pg_temp.functions_with_search_path() returns setof text language sql as $$
+  select proname::text from pg_temp.public_functions()
+  where not coalesce(proconfig @> array['search_path=""'], false)
+$$;
+
+create function pg_temp.functions_open_to_anon() returns setof text language sql as $$
+  select proname::text from pg_temp.public_functions()
+  where has_function_privilege('anon', oid, 'execute')
+$$;
+
 select has_table('public'::name, t::name, 'table public.' || t || ' exists')
 from unnest(array['companies', 'memberships', 'inquiries', 'jobs']) t;
 
@@ -46,6 +68,13 @@ select is_empty(
   $$ select tablename || ': ' || policyname from pg_policies
      where schemaname = 'public' and roles <> array['authenticated']::name[] $$,
   'every policy in schema public applies to signed-in users only');
+
+select is_empty('select pg_temp.functions_bypassing_rls()',
+  'every function in schema public runs with the rights of its caller');
+select is_empty('select pg_temp.functions_with_search_path()',
+  'every function in schema public has an empty search_path');
+select is_empty('select pg_temp.functions_open_to_anon()',
+  'an anonymous visitor cannot execute any function in schema public');
 
 -- Exact grants, including none of truncate, references or trigger.
 select table_privs_are('public', 'companies', 'authenticated', array['SELECT', 'UPDATE'],
@@ -102,6 +131,9 @@ select is(
 create table public.guard_probe (id int);
 grant select on public.guard_probe to anon;
 create view public.guard_probe_view as select id from public.guard_probe;
+create function public.guard_probe_function() returns int
+  language sql security definer as 'select 1';
+grant execute on function public.guard_probe_function() to anon;
 
 select ok('guard_probe' in (select pg_temp.tables_without_rls()),
   'the guard reports a new table without row-level security');
@@ -111,6 +143,12 @@ select ok('guard_probe' in (select pg_temp.relations_open_to_anon()),
   'the guard reports a new table that an anonymous visitor may read');
 select ok('guard_probe_view' in (select pg_temp.views_bypassing_rls()),
   'the guard reports a new view that is not security_invoker');
+select ok('guard_probe_function' in (select pg_temp.functions_bypassing_rls()),
+  'the guard reports a new function that is security definer');
+select ok('guard_probe_function' in (select pg_temp.functions_with_search_path()),
+  'the guard reports a new function without an empty search_path');
+select ok('guard_probe_function' in (select pg_temp.functions_open_to_anon()),
+  'the guard reports a new function that an anonymous visitor may execute');
 
 select * from finish();
 rollback;
