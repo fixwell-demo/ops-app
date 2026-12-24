@@ -2,7 +2,7 @@
 -- and masked names. Anyone reads it through demo_runs_for, nobody writes it through the API,
 -- and a failure to write it never fails the work it describes.
 begin;
-select plan(169);
+select plan(189);
 
 -- Only the two companies of the fixture, so that "the other company" is known, and an empty
 -- log. All of it is rolled back.
@@ -94,24 +94,37 @@ create function pg_temp.file_row(
   from (select ('ffffffff-5555-4000-8000-' || lpad(n::text, 12, '0'))::uuid as id) f
 $$;
 
-create function pg_temp.counts(
-  own_counts int[] default '{2,3,0}', other_counts int[] default '{0,0,0}'
-) returns jsonb language sql as $$
+-- The isolation check as `label`: what it answers, or "error <sqlstate>" as a JSON string.
+create function pg_temp.check_as(label text, duration int default null) returns jsonb
+language plpgsql as $$
+declare
+  result jsonb;
+begin
+  if label = 'anon' then perform tests.login_anon(); else perform tests.login_as(label); end if;
+  begin
+    if duration is null then
+      result := public.run_isolation_check();
+    else
+      result := public.run_isolation_check(duration);
+    end if;
+  exception when others then
+    result := to_jsonb('error ' || sqlstate);
+  end;
+  perform tests.logout();
+  return result;
+end $$;
+
+-- What a company's check has to answer: its own rows as the owner counts them, none of others.
+create function pg_temp.truth(co text) returns jsonb language sql as $$
   select jsonb_build_object(
     'own', jsonb_build_object(
-      'inquiries', own_counts[1], 'jobs', own_counts[2], 'drafts', own_counts[3]),
-    'other', jsonb_build_object(
-      'inquiries', other_counts[1], 'jobs', other_counts[2], 'drafts', other_counts[3]))
+      'inquiries',
+        (select count(*) from public.inquiries where company_id = tests.company(co)),
+      'jobs', (select count(*) from public.jobs where company_id = tests.company(co)),
+      'drafts',
+        (select count(*) from public.reply_drafts where company_id = tests.company(co))),
+    'other', '{"inquiries": 0, "jobs": 0, "drafts": 0}'::jsonb)
 $$;
-
-create function pg_temp.isolation(counts jsonb, duration int default null) returns text
-language sql as $$
-  select format('select public.log_isolation_check(%L%s)', counts,
-    case when duration is not null then ', ' || duration end)
-$$;
-
--- Functions start closed to other roles; this one is called while acting as a user.
-grant execute on function pg_temp.counts(int[], int[]) to authenticated;
 
 -- Lets the next check of every company through.
 create function pg_temp.forget_checks(age interval default null) returns void
@@ -379,88 +392,164 @@ delete from public.demo_runs;
 -- The isolation check: supabase-rls
 -- ---------------------------------------------------------------------------------------------
 
-select has_function('public', 'log_isolation_check', array['jsonb', 'integer'],
-  'public.log_isolation_check(jsonb, integer) exists');
-select ok(has_function_privilege('authenticated',
-    'public.log_isolation_check(jsonb,integer)', 'execute'),
-  'signed-in users may call it');
-select ok(not has_function_privilege(r, 'public.log_isolation_check(jsonb,integer)', 'execute'),
+select hasnt_function('public', 'log_isolation_check',
+  'no function takes counts from the caller');
+select has_function('public', 'run_isolation_check', array['integer'],
+  'public.run_isolation_check(integer) exists');
+select ok(
+  (select not prosecdef and proconfig = array['search_path=""'] from pg_proc
+   where oid = 'public.run_isolation_check(integer)'::regprocedure),
+  'it runs with the rights of its caller and has an empty search_path');
+select is(
+  (select proowner::regrole::text from pg_proc
+   where oid = 'private.run_isolation_check(integer)'::regprocedure),
+  'isolation_probe',
+  'the counting behind it runs as a role that row-level security binds like the caller');
+select ok(has_function_privilege('authenticated', 'public.run_isolation_check(integer)',
+    'execute'), 'signed-in users may call it');
+select ok(
+  not has_function_privilege(r, 'public.run_isolation_check(integer)', 'execute'),
   'the ' || r || ' role may not call it')
 from unnest(array['anon', 'service_role']) r;
+select ok(not has_function_privilege(r, f, 'execute'),
+  'the ' || r || ' role cannot execute ' || f)
+from unnest(array['anon', 'authenticated', 'service_role']) r,
+     unnest(array['private.log_isolation_result(uuid,public.member_role,jsonb,integer)',
+       'private.other_company_ids()']) f;
 
-select is(pg_temp.as_user(w, pg_temp.isolation(pg_temp.counts())), 'error 42501',
-  tests.who(w) || ' cannot log a check')
+select is(pg_temp.check_as(w), '"error 42501"'::jsonb, tests.who(w) || ' cannot run a check')
 from unnest(array['anon', 'outsider', 'a_dispatcher', 'a_tech1', 'b_tech2']) w;
-
-select is(pg_temp.as_user('a_manager', pg_temp.isolation(v.counts)), 'error 22023',
-  'counts ' || v.what || ' are refused')
-from (values
-  ('that are missing', null::jsonb),
-  ('that are JSON null', 'null'),
-  ('that are an array', '[]'),
-  ('that are empty', '{}'),
-  ('without the other company', pg_temp.counts() - 'other'),
-  ('with one more key', pg_temp.counts() || '{"note": "x"}'),
-  ('with one more key inside', jsonb_set(pg_temp.counts(), '{own,files}', '1')),
-  ('without one of the three', pg_temp.counts() #- '{other,drafts}'),
-  ('where own is no object', jsonb_set(pg_temp.counts(), '{own}', '[1, 2, 3]')),
-  ('with a fraction', jsonb_set(pg_temp.counts(), '{own,jobs}', '1.5')),
-  ('with a negative number', jsonb_set(pg_temp.counts(), '{other,jobs}', '-1')),
-  ('of 100000', jsonb_set(pg_temp.counts(), '{own,jobs}', '100000')),
-  ('written as text', jsonb_set(pg_temp.counts(), '{own,jobs}', '"1"')),
-  ('with a null in them', jsonb_set(pg_temp.counts(), '{own,jobs}', 'null'))
-) v(what, counts);
 select is_empty('select * from pg_temp.log()', 'nothing refused is logged');
 
-select is(
-  pg_temp.as_user('a_manager', pg_temp.isolation(pg_temp.counts('{8,8,6}'), 321)), 'ok',
-  'a manager logs a check, and the refused calls did not use up the minute');
+-- The oldest membership decides, as in the app.
+insert into public.memberships (company_id, user_id, role, display_name, created_at)
+values
+  (tests.company('b'), tests.uid('a_dispatcher'), 'manager', 'Later', now() + interval '1 day'),
+  (tests.company('b'), tests.uid('a_manager'), 'dispatcher', 'Earlier',
+    now() - interval '1 day');
+select is(pg_temp.check_as(w), '"error 42501"'::jsonb,
+  tests.who(w) || ' with another membership is judged by the oldest one')
+from unnest(array['a_dispatcher', 'a_manager']) w;
+delete from public.memberships where display_name in ('Later', 'Earlier');
+
+select ok(
+  (select bool_and(n.value::int > 0)
+   from jsonb_each_text(pg_temp.truth(co) -> 'own') n),
+  'company ' || upper(co) || ' has inquiries, jobs and drafts to count')
+from unnest(array['a', 'b']) co;
+
+select is(pg_temp.check_as('a_manager', 321), pg_temp.truth('a'),
+  'a manager of A gets the own counts and nothing of B, and the refused calls used no minute');
 select results_eq('select * from pg_temp.log()',
-  $$ values ('supabase-rls',
-    'manager of T*** C*** A*** asks for T*** C*** B***''s inquiries, jobs and drafts',
-    '0 rows, 0 rows, 0 rows; own rows: 8, 8, 6', 'ok') $$,
-  'the database writes the text, with both company names masked');
+  $$ select 'supabase-rls',
+       'manager of T*** C*** A*** asks for T*** C*** B***''s inquiries, jobs and drafts',
+       format('0 rows, 0 rows, 0 rows; own rows: %s, %s, %s',
+         t #>> '{own,inquiries}', t #>> '{own,jobs}', t #>> '{own,drafts}'),
+       'ok'
+     from pg_temp.truth('a') t $$,
+  'one run, with the text the database wrote and the counts it made');
 select is((select duration_ms from public.demo_runs), 321, 'the measured duration is kept');
 
-select is(pg_temp.as_user('a_manager', pg_temp.isolation(pg_temp.counts())), 'error P0005',
-  'a second check of the company within a minute is refused');
-select is(pg_temp.as_user('a_admin', pg_temp.isolation(pg_temp.counts())), 'error P0005',
-  'whoever of the company asks');
+select is(pg_temp.check_as(w), '"error P0005"'::jsonb,
+  tests.who(w) || ' is refused within a minute of the company''s last check')
+from unnest(array['a_manager', 'a_admin']) w;
 select pg_temp.forget_checks('59 seconds');
-select is(pg_temp.as_user('a_manager', pg_temp.isolation(pg_temp.counts())), 'error P0005',
-  'also after 59 seconds');
+select is(pg_temp.check_as('a_manager'), '"error P0005"'::jsonb, 'also after 59 seconds');
 select is((select count(*)::int from public.demo_runs), 1, 'the refused checks are not logged');
-select is(pg_temp.as_user('b_manager', pg_temp.isolation(pg_temp.counts('{99999,0,1}'))), 'ok',
-  'the other company has its own minute');
+select is(pg_temp.check_as('b_manager'), pg_temp.truth('b'),
+  'a manager of B gets the own counts and nothing of A, on the minute of B');
+select is(
+  (select result || ': ' || input from public.demo_runs order by id desc limit 1),
+  'ok: manager of T*** C*** B*** asks for T*** C*** A***''s inquiries, jobs and drafts',
+  'and is one more run');
 select pg_temp.forget_checks('61 seconds');
-select is(pg_temp.as_user('a_manager', pg_temp.isolation(pg_temp.counts())), 'ok',
-  'after a minute the company is let through again');
 delete from public.demo_runs;
+select is(pg_temp.check_as('a_admin'), pg_temp.truth('a'),
+  'after a minute the company is let through again');
+select matches((select input from public.demo_runs), '^admin of ',
+  'the run names the role of who asked');
 
-create function pg_temp.check_result(other_counts int[]) returns text language plpgsql as $$
+-- A leak has to show: each table is opened in turn to everybody who is signed in.
+create function pg_temp.check_with_leak(leaking text) returns text language plpgsql as $$
 declare
-  result text;
+  answer jsonb;
+  logged text;
 begin
+  execute format(
+    'create policy leak_probe on public.%I for select to authenticated using (true)', leaking);
   perform pg_temp.forget_checks();
-  result := pg_temp.as_user('a_admin',
-    pg_temp.isolation(pg_temp.counts('{0,0,0}', other_counts)));
-  select d.result || ': ' || d.output into result from public.demo_runs d
-  order by d.id desc limit 1;
-  return result;
+  delete from public.demo_runs;
+  answer := pg_temp.check_as('a_manager');
+  select d.result || ': ' || d.output into logged from public.demo_runs d;
+  execute format('drop policy leak_probe on public.%I', leaking);
+  return format('%s | %s', (
+      select string_agg(o.key, ', ' order by o.key)
+      from jsonb_each_text(answer -> 'other') o where o.value::int > 0),
+    regexp_replace(logged, '; own rows.*', ''));
 end $$;
 
-select is(pg_temp.check_result(v.other_counts), v.expected,
-  'the result is ' || v.expected)
+select matches(pg_temp.check_with_leak(v.leaking), v.expected,
+  'an open policy on ' || v.leaking || ' is counted and logged as an error')
 from (values
-  ('{0,0,0}'::int[], 'ok: 0 rows, 0 rows, 0 rows; own rows: 0, 0, 0'),
-  ('{1,0,0}', 'error: 1 rows, 0 rows, 0 rows; own rows: 0, 0, 0'),
-  ('{0,2,0}', 'error: 0 rows, 2 rows, 0 rows; own rows: 0, 0, 0'),
-  ('{0,0,3}', 'error: 0 rows, 0 rows, 3 rows; own rows: 0, 0, 0')
-) v(other_counts, expected);
+  ('inquiries', '^inquiries \| error: [1-9][0-9]* rows, 0 rows, 0 rows$'),
+  ('jobs', '^jobs \| error: 0 rows, [1-9][0-9]* rows, 0 rows$'),
+  ('reply_drafts', '^drafts \| error: 0 rows, 0 rows, [1-9][0-9]* rows$')
+) v(leaking, expected);
+delete from public.demo_runs;
+
+-- More than one other company
+insert into public.companies (id, name, slug)
+values ('eeeeeeee-0000-4000-8000-000000000000', 'Third Company', 'third-company');
+select pg_temp.forget_checks();
+select is(pg_temp.check_as('a_manager'), pg_temp.truth('a'), 'with a third company');
+select is((select input from public.demo_runs),
+  'manager of T*** C*** A*** asks for the other companies'' inquiries, jobs and drafts',
+  'the run does not name one of them');
+delete from public.companies where id = 'eeeeeeee-0000-4000-8000-000000000000';
+delete from public.demo_runs;
+
+-- No other company: there is nothing to prove. The delete is undone by the raise.
+create function pg_temp.check_alone() returns jsonb language plpgsql as $$
+declare
+  answer jsonb;
+begin
+  perform pg_temp.forget_checks();
+  begin
+    delete from public.companies where id = tests.company('b');
+    answer := pg_temp.check_as('a_manager');
+    raise exception using errcode = 'ZZ001';
+  exception when sqlstate 'ZZ001' then
+    return answer;
+  end;
+end $$;
+select is(pg_temp.check_alone(), '"error P0002"'::jsonb,
+  'without another company there is no check');
+delete from public.demo_runs;
+select pg_temp.forget_checks();
+
+-- No way around: the private parts, called as SQL would reach them.
+select is(pg_temp.as_user(w, s), 'error 42501', tests.who(w) || ' cannot forge a run')
+from unnest(array['anon', 'a_admin', 'a_manager']) w,
+     unnest(array[
+       'select private.log_isolation_result(tests.company(''a''), ''manager'',
+          ''{"own": {}, "other": {"inquiries": 9}}'', 1)',
+       'select private.log_demo_run(''supabase-rls'', ''i'', ''o'', 0, ''error'')',
+       'insert into private.isolation_checks (company_id, checked_at)
+          values (tests.company(''b''), now())',
+       'insert into public.demo_runs (skill, input, output, duration_ms, result)
+          values (''supabase-rls'', ''i'', ''o'', 0, ''error'')']) s;
+select is(pg_temp.as_user(w, 'select private.run_isolation_check(1)'), 'error 42501',
+  tests.who(w) || ' is refused by the private function as by the public one')
+from unnest(array['anon', 'outsider', 'a_dispatcher']) w;
+select is_empty('select * from pg_temp.log()', 'none of that wrote a run');
+select is(pg_temp.as_user('a_manager', 'select private.run_isolation_check(1)'), 'ok',
+  'a manager can reach the private function, which takes no counts');
 select results_eq(
-  $$ select distinct input from public.demo_runs $$,
-  array['admin of T*** C*** A*** asks for T*** C*** B***''s inquiries, jobs and drafts'],
-  'the run names the role of who asked');
+  'select output, result from pg_temp.log()',
+  $$ select format('0 rows, 0 rows, 0 rows; own rows: %s, %s, %s',
+       t #>> '{own,inquiries}', t #>> '{own,jobs}', t #>> '{own,drafts}'), 'ok'
+     from pg_temp.truth('a') t $$,
+  'so what it logs is what the database counted');
 delete from public.demo_runs;
 
 -- ---------------------------------------------------------------------------------------------
@@ -515,7 +604,7 @@ select is(
     pg_temp.file_row('a_tech1', 'a_tech1', 68, 'image/png', 'png', 5)),
   'ok', 'a file is still attached');
 select pg_temp.forget_checks();
-select is(pg_temp.as_user('a_manager', pg_temp.isolation(pg_temp.counts())), 'ok',
+select is(pg_temp.check_as('a_manager'), pg_temp.truth('a'),
   'the isolation check still answers');
 select is_empty('select * from pg_temp.log()', 'none of which was logged');
 
@@ -665,7 +754,7 @@ select pg_temp.collect();
 -- Every path on the demo data.
 select pg_temp.claim(1, 2);
 set local role authenticated;
-select public.log_isolation_check(pg_temp.counts('{8,8,6}'));
+select public.run_isolation_check();
 select public.create_job_from_inquiry('11111111-1111-4000-8000-000000000001',
   'Sink leak at Pemberton', '12 Saltmarsh Row, Northbay');
 select public.decide_reply_draft('11111111-3333-4000-8000-000000000001', 'approved',
@@ -689,7 +778,7 @@ values ('11111111-0000-4000-8000-000000000000', '11111111-2222-4000-8000-0000000
 reset role;
 select pg_temp.claim(2, 2);
 set local role authenticated;
-select public.log_isolation_check(pg_temp.counts('{8,8,6}'));
+select public.run_isolation_check();
 select public.decide_reply_draft('22222222-3333-4000-8000-000000000001', 'approved');
 reset role;
 select set_config('request.jwt.claims', '{"role":"service_role"}', true);

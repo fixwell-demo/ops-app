@@ -255,11 +255,11 @@ isOneToOne: false
               "duplicate": boolean,"inquiry_id": string
             }[]
                            },
-"log_isolation_check":
-{ Args: { "p_counts": Json,"p_duration_ms"?: number }; Returns: undefined
-                           },
 "reset_demo":
 { Args: Record<PropertyKey, never>; Returns: Json
+                           },
+"run_isolation_check":
+{ Args: { "p_duration_ms"?: number }; Returns: Json
                            }
           }
           Enums: {

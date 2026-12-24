@@ -146,9 +146,7 @@ values (pg_temp.row_id(1, 5, 9), pg_temp.row_id(1, 0, 0), pg_temp.row_id(1, 2, 1
   pg_temp.row_id(1, 0, 0) || '/' || pg_temp.row_id(1, 2, 1) || '/' || pg_temp.row_id(1, 5, 9)
     || '.png',
   'visitor.png', 'image/png', 68, pg_temp.seeded_user(1, 2));
-select public.log_isolation_check(
-  '{"own": {"inquiries": 8, "jobs": 8, "drafts": 6},
-    "other": {"inquiries": 0, "jobs": 0, "drafts": 0}}');
+select public.run_isolation_check();
 reset role;
 
 -- A technician moves a job on.

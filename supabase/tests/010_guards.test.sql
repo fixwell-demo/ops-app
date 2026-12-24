@@ -1,6 +1,6 @@
 -- Schema-wide rules, so that a table or view added later cannot silently skip them.
 begin;
-select plan(70);
+select plan(78);
 select tests.create_fixture();
 
 create function pg_temp.tables_without_rls() returns setof text language sql as $$
@@ -44,14 +44,10 @@ $$;
 --   decide_reply_draft: it is the only write path for decisions and the outbox, so no API role
 --   holds a write grant on those tables; it answers only admins and managers of the company
 --   that owns the draft (110_reply_drafts).
---   log_isolation_check: the run log takes no writes through the API; it admits only admins and
---   managers, takes six bounded integers, writes the text itself and once a minute per company
---   at most (140_demo_runs).
 --   demo_runs_for: see definer_functions_for_anon.
 create function pg_temp.definer_functions_for_signed_in() returns setof text
 language sql as $$
   values ('public.decide_reply_draft(uuid,public.draft_status,text,text,text)'),
-    ('public.log_isolation_check(jsonb,integer)'),
     ('public.demo_runs_for(text)')
 $$;
 
@@ -270,6 +266,29 @@ select is(
      and proname in ('my_company_ids', 'company_ids_with_role')
      and provolatile = 's' and has_function_privilege('authenticated', oid, 'execute')),
   2, 'signed-in users can execute both helpers, and both are stable');
+
+-- The isolation check counts as a role of its own, which must stay what a signed-in user is:
+-- bound by the same policies, holding nothing more, and not to be assumed by the API.
+select ok(
+  (select not (rolcanlogin or rolsuper or rolbypassrls or rolcreaterole or rolcreatedb
+     or rolreplication) from pg_roles where rolname = 'isolation_probe'),
+  'isolation_probe cannot log in, bypass row-level security or create roles and databases');
+select is(
+  (select array_agg(m.roleid::regrole::text) from pg_auth_members m
+   where m.member = 'isolation_probe'::regrole),
+  array['authenticated'],
+  'it is a member of authenticated and of nothing else');
+select ok(not pg_has_role(r, 'isolation_probe', 'member'),
+  'the ' || r || ' role cannot become isolation_probe')
+from unnest(array['anon', 'authenticated', 'service_role', 'authenticator']) r;
+select is(
+  (select array_agg(p.oid::regprocedure::text) from pg_proc p
+   where p.proowner = 'isolation_probe'::regrole),
+  array['private.run_isolation_check(integer)'],
+  'it owns the counting function and no other');
+select is_empty(
+  $$ select c.relname from pg_class c where c.relowner = 'isolation_probe'::regrole $$,
+  'it owns no table, so no policy is skipped for it');
 
 -- The guards themselves must catch an offending object; all of this is rolled back.
 create table public.guard_probe (id int);

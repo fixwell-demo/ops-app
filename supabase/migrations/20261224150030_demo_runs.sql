@@ -9,15 +9,18 @@
 --   drop trigger job_files_log on public.job_files;
 --   drop function private.log_form_inquiry(), private.log_job_from_inquiry(),
 --     private.log_job_file();
---   drop function public.log_isolation_check(jsonb, integer), public.demo_runs_for(text);
+--   drop function public.run_isolation_check(integer), private.run_isolation_check(integer),
+--     public.demo_runs_for(text);
+--   drop function private.log_isolation_result(uuid, public.member_role, jsonb, integer),
+--     private.other_company_ids();
+--   drop role isolation_probe;
 --   drop function public.ingest_inquiry_event(text, uuid, text, text, jsonb, jsonb, integer);
 -- Then run the "create or replace function" statements of public.ingest_inquiry_event
 -- (20261224121203_reply_drafts.sql), private.broadcast_job_change
 -- (20261224105135_realtime_job_board.sql, as "create or replace") and public.decide_reply_draft
 -- (20261224121203_reply_drafts.sql, likewise), each with the grants that follow it there, and:
 --   drop function private.log_demo_run(text, text, text, integer, text),
---     private.mask_name(text), private.role_label(public.member_role),
---     private.valid_isolation_counts(jsonb);
+--     private.mask_name(text), private.role_label(public.member_role);
 --   drop table public.demo_runs, private.isolation_checks;
 
 create table public.demo_runs (
@@ -482,96 +485,78 @@ create trigger job_files_log
   for each row execute function private.log_job_file();
 
 -- The isolation check (supabase-rls)
+--
+-- A signed-in manager or admin asks the database to read, under row-level security, their own
+-- company's rows and every other company's, and to log what it saw. The log is public, so no
+-- caller may supply the counts: whoever counts and whoever may write them have to be the same
+-- code.
+--
+-- A function that runs as its caller can write only through something the caller may call, and
+-- anyone signed in could call that with numbers of their own. A function that runs as its owner
+-- is not bound by row-level security when the owner is postgres, and may not switch roles. So
+-- the counting is owned by a role of its own, isolation_probe: a member of authenticated that
+-- inherits its grants and policies and nothing else, cannot log in, and is granted to nobody.
+-- Inside the function auth.uid() is still the caller, so each count sees what the same query by
+-- the caller would see. Only that role may call the writer.
 
--- Exactly {"own": {...}, "other": {...}}, each with inquiries, jobs and drafts as whole numbers
--- from 0 to 99999.
-create function private.valid_isolation_counts(p_counts jsonb)
-returns boolean
-language plpgsql
-immutable
-security definer
-set search_path = ''
-as $$
-declare
-  sides constant text[] := array['own', 'other'];
-  items constant text[] := array['inquiries', 'jobs', 'drafts'];
-  side text;
-  item text;
+-- Roles belong to the cluster, not to the database: a rebuilt local database finds it there.
+do $$
 begin
-  -- One test per statement: each takes for granted what the one before it found.
-  if jsonb_typeof(p_counts) is distinct from 'object' then
-    return false;
+  if not exists (select 1 from pg_roles where rolname = 'isolation_probe') then
+    create role isolation_probe nologin noinherit;
   end if;
-  if not p_counts ?& sides or p_counts - sides <> '{}' then
-    return false;
-  end if;
-  foreach side in array sides loop
-    if jsonb_typeof(p_counts -> side) <> 'object' then
-      return false;
-    end if;
-    if not (p_counts -> side) ?& items or (p_counts -> side) - items <> '{}' then
-      return false;
-    end if;
-    foreach item in array items loop
-      if jsonb_typeof(p_counts -> side -> item) <> 'number'
-        or p_counts -> side ->> item !~ '^(0|[1-9][0-9]{0,4})$'
-      then
-        return false;
-      end if;
-    end loop;
-  end loop;
-  return true;
 end
 $$;
 
--- What a manager or admin saw when asking, under row-level security, for the rows of their own
--- company and of the other one. The caller counts; this function takes the six numbers and
--- writes the text, so a caller chooses numbers and nothing else. Once a minute per company
--- (P0005).
---
--- It is security definer because no API role may write the log: execute is for signed-in users,
--- and the function itself answers admins and managers only.
-create function public.log_isolation_check(p_counts jsonb, p_duration_ms integer default null)
+grant authenticated to isolation_probe with inherit true, set false;
+
+-- The companies the caller is not a member of. Their rows are what must stay unseen, and the
+-- caller cannot read which companies exist. Ids only.
+create function private.other_company_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select c.id
+  from public.companies c
+  where c.id not in (select private.my_company_ids())
+$$;
+
+-- The one writer of a check: text, window (once a minute per company, P0005) and run.
+-- isolation_probe alone may call it, and only run_isolation_check runs as that role.
+create function private.log_isolation_result(
+  p_company_id uuid,
+  p_role public.member_role,
+  p_counts jsonb,
+  p_duration_ms integer
+)
 returns void
 language plpgsql
 security definer
 set search_path = ''
 as $$
 declare
-  caller_company_id uuid;
-  caller_company text;
-  caller_role public.member_role;
-  other_company text;
+  others bigint;
+  asked_for text;
 begin
-  select m.company_id, c.name, m.role into caller_company_id, caller_company, caller_role
-  from public.memberships m
-  join public.companies c on c.id = m.company_id
-  where m.user_id = (select auth.uid())
-    and m.role = any (array['admin', 'manager']::public.member_role[])
-  order by m.company_id
-  limit 1;
-
-  if not found then
-    raise exception 'only an admin or manager can log a check' using errcode = '42501';
-  end if;
-
-  if not private.valid_isolation_counts(p_counts) or p_counts is null then
-    raise exception 'counts have the wrong shape' using errcode = '22023';
-  end if;
-
-  select c.name into other_company
+  select count(*),
+    case
+      when count(*) = 1 then private.mask_name(min(c.name)) || '''s'
+      else 'the other companies'''
+    end
+    into others, asked_for
   from public.companies c
-  where c.id not in (select private.my_company_ids())
-  order by c.created_at, c.id
-  limit 1;
+  where c.id in (select private.other_company_ids());
 
-  if not found then
+  if others = 0 then
     raise exception 'there is no other company' using errcode = 'P0002';
   end if;
 
   -- The row of the company makes concurrent calls take turns.
   insert into private.isolation_checks as k (company_id, checked_at)
-  values (caller_company_id, now())
+  values (p_company_id, now())
   on conflict (company_id) do update set checked_at = excluded.checked_at
   where k.checked_at <= excluded.checked_at - interval '60 seconds';
 
@@ -580,8 +565,10 @@ begin
   end if;
 
   perform private.log_demo_run('supabase-rls',
-    format('%s of %s asks for %s''s inquiries, jobs and drafts',
-      caller_role, private.mask_name(caller_company), private.mask_name(other_company)),
+    format('%s of %s asks for %s inquiries, jobs and drafts',
+      p_role,
+      (select private.mask_name(c.name) from public.companies c where c.id = p_company_id),
+      asked_for),
     format('%s rows, %s rows, %s rows; own rows: %s, %s, %s',
       p_counts #>> '{other,inquiries}',
       p_counts #>> '{other,jobs}',
@@ -597,6 +584,87 @@ begin
 end
 $$;
 
+-- The counting. Owned by isolation_probe (see above), so every read below is under row-level
+-- security, although the function is security definer.
+create function private.run_isolation_check(p_duration_ms integer)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  caller_company_id uuid;
+  caller_role public.member_role;
+  others uuid[];
+  counts jsonb;
+begin
+  -- The oldest membership, as the app picks it.
+  select m.company_id, m.role into caller_company_id, caller_role
+  from public.memberships m
+  where m.user_id = (select auth.uid())
+  order by m.created_at, m.company_id
+  limit 1;
+
+  if not coalesce(caller_role in ('admin', 'manager'), false) then
+    raise exception 'only an admin or manager can run the check' using errcode = '42501';
+  end if;
+
+  others := array(select private.other_company_ids());
+
+  -- One statement, so that the six counts are of the same moment.
+  select jsonb_build_object(
+    'own', jsonb_build_object(
+      'inquiries',
+        (select count(*) from public.inquiries i where i.company_id = caller_company_id),
+      'jobs', (select count(*) from public.jobs j where j.company_id = caller_company_id),
+      'drafts',
+        (select count(*) from public.reply_drafts d where d.company_id = caller_company_id)),
+    'other', jsonb_build_object(
+      'inquiries', (select count(*) from public.inquiries i where i.company_id = any (others)),
+      'jobs', (select count(*) from public.jobs j where j.company_id = any (others)),
+      'drafts', (select count(*) from public.reply_drafts d where d.company_id = any (others))))
+    into counts;
+
+  perform private.log_isolation_result(caller_company_id, caller_role, counts, p_duration_ms);
+  return counts;
+end
+$$;
+
+-- What the API exposes. The caller passes the time it measured and nothing else.
+create function public.run_isolation_check(p_duration_ms integer default null)
+returns jsonb
+language sql
+security invoker
+set search_path = ''
+as $$
+  select private.run_isolation_check(p_duration_ms)
+$$;
+
+-- Grants of the check. They come before the change of owner, after which postgres no longer
+-- holds the right to give them.
+revoke all on function
+  private.other_company_ids(),
+  private.log_isolation_result(uuid, public.member_role, jsonb, integer),
+  private.run_isolation_check(integer),
+  public.run_isolation_check(integer)
+  from public, anon, authenticated, service_role;
+grant execute on function
+  private.other_company_ids(),
+  private.log_isolation_result(uuid, public.member_role, jsonb, integer)
+  to isolation_probe;
+grant execute on function
+  private.run_isolation_check(integer),
+  public.run_isolation_check(integer)
+  to authenticated;
+
+-- Handing a function over needs the right to act as the new owner, and that owner needs the
+-- right to create in the schema. Both are taken back at once.
+grant isolation_probe to postgres with set true, inherit false;
+grant create on schema private to isolation_probe;
+alter function private.run_isolation_check(integer) owner to isolation_probe;
+revoke create on schema private from isolation_probe;
+revoke isolation_probe from postgres;
+
 -- Grants
 
 revoke all on function
@@ -606,7 +674,6 @@ revoke all on function
   private.log_form_inquiry(),
   private.log_job_from_inquiry(),
   private.log_job_file(),
-  private.valid_isolation_counts(jsonb),
   private.broadcast_job_change()
   from public, anon, authenticated, service_role;
 
@@ -624,7 +691,3 @@ revoke all on function public.decide_reply_draft(uuid, public.draft_status, text
   from public, anon, authenticated, service_role;
 grant execute on function public.decide_reply_draft(uuid, public.draft_status, text, text, text)
   to authenticated;
-
-revoke all on function public.log_isolation_check(jsonb, integer)
-  from public, anon, authenticated, service_role;
-grant execute on function public.log_isolation_check(jsonb, integer) to authenticated;
