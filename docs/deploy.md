@@ -5,7 +5,8 @@ These steps connect it to a hosted Supabase project. Each step says who does it:
 (the owner, in a dashboard), **laptop** (a command in a clone of this repository, signed in
 with `gh`) or **server** (a command on the server, as root).
 
-Stripe is not connected yet: there is nothing to set up for it here.
+Stripe is optional and comes last: see [Payments](#payments-stripe). Without it the app says
+that payments are not connected.
 
 ## 1. Create the project (browser)
 
@@ -173,6 +174,58 @@ and verifies the deployment afterwards. A failed migration stops the deploy.
 
 Settings are not pushed by CI: after a change to `deploy/hosted/supabase/config.toml` or to a
 function secret, run the rollout workflow with `dry_run=false` and `seed=false`.
+
+## Payments (Stripe)
+
+For when a Stripe account exists. Test mode only: the app refuses a live key, and the database
+refuses a live event.
+
+1. **Browser**: create the account at <https://stripe.com>, stay in test mode (a sandbox) and
+   enable Connect for the platform. Copy the test secret key (`sk_test_…`).
+2. **Browser**: add **two** webhook endpoints (Workbench > Webhooks), both with the address
+   `https://<project ref>.supabase.co/functions/v1/stripe-webhook` and API version
+   `2026-12-16.endive`:
+
+   | Events from | Events |
+   |---|---|
+   | Your account | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded` |
+   | Connected accounts (Connect) | `payout.paid`, `payout.failed`, `payout.canceled` |
+
+   Each endpoint has its own signing secret. Without the second one no payout is ever
+   confirmed.
+3. **Laptop**: give the signing secrets to GitHub and roll out. They become function secrets;
+   the web app never has them.
+
+   ```sh
+   gh secret set STRIPE_WEBHOOK_SECRET         --env production   # endpoint "Your account"
+   gh secret set STRIPE_CONNECT_WEBHOOK_SECRET --env production   # endpoint "Connected accounts"
+   gh workflow run supabase-rollout.yml -f dry_run=false -f seed=false
+   ```
+
+4. **Server**: add `STRIPE_SECRET_KEY=` with the test key to `/opt/fixwell/ops-app/.env`
+   (nothing else of Stripe belongs there), then re-run the deploy job as in step 6.
+5. **Laptop**: give every subcontractor a test connected account. The nightly reset keeps them.
+
+   ```sh
+   export SUPABASE_URL=https://<project ref>.supabase.co
+   read -rs SUPABASE_SECRET_KEY   # not shown
+   read -rs STRIPE_SECRET_KEY     # not shown
+   export SUPABASE_SECRET_KEY STRIPE_SECRET_KEY
+   node scripts/stripe-setup.mjs   # not `npm run`, which would read the mock from .env.local
+   unset SUPABASE_SECRET_KEY STRIPE_SECRET_KEY
+   ```
+
+**Events for the automation project** (`contracts/deposit.paid.json`): set
+`AUTOMATION_WEBHOOK_URL` (https) and `OUTBOUND_HMAC_SECRET` (`openssl rand -hex 32`, the same
+value at the receiver) as secrets of the environment in the same way, and roll out. With either
+missing, events wait in the database. They are sent after an applied Stripe event, so after a
+failed delivery the next try waits for the next such event; after five tries an event is
+`failed`.
+
+Removing a GitHub secret does not remove the function's: use `npx supabase secrets unset`.
+
+Without `STRIPE_WEBHOOK_SECRET` the webhook answers 503 and the verification skips its
+unsigned-POST check.
 
 ## What to check afterwards
 

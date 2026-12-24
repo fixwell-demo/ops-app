@@ -4,6 +4,10 @@
 # The push writes what this file declares and leaves every other setting as it is.
 # Local development reads supabase/config.toml, which this file must agree with, the
 # addresses and the S3 protocol apart (scripts/hosted-config.test.ts).
+#
+# The Edge Functions (inbound-inquiry, stripe-webhook) are not settings of the push:
+# `supabase functions deploy` reads their entries, verify_jwt = false included, from
+# supabase/config.toml, and the rollout sets their secrets. docs/deploy.md lists them.
 project_id = "fixwell-ops-app"
 
 [api]

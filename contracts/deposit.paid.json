@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fixwelldemo.com/contracts/deposit.paid.json",
+  "title": "deposit.paid",
+  "description": "Sent when the payment of a customer's deposit for a job has been confirmed by a verified payment event (test mode, no real money). Owner: ops-app. Consumer: automation. Delivery: HTTP POST, `Content-Type: application/json`, body is this document as UTF-8 JSON. Headers: `X-Fixwell-Event: deposit.paid`; `X-Fixwell-Delivery: <uuid, new for every attempt>`; `X-Fixwell-Timestamp: <unix seconds, UTC>`; `X-Fixwell-Signature: sha256=<lowercase hex HMAC-SHA256 of the string \"<timestamp>.<raw request body>\" with the shared secret of the ops-app→automation pair>`. The receiver recomputes the signature over the raw bytes with a constant-time comparison, rejects a timestamp more than 300 seconds from its own clock, and deduplicates on `id`: delivery is at least once. A 2xx answer means delivered; redirects are not followed, the sender waits 5 seconds for the answer and makes at most 5 attempts. All data is fictional.",
+  "type": "object",
+  "required": ["id", "type", "version", "occurred_at", "source", "data"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "Event id and idempotency key, stable across retries.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "type": {
+      "const": "deposit.paid"
+    },
+    "version": {
+      "description": "Schema version of `data`. Additive changes keep the number; a breaking change increments it.",
+      "const": 1
+    },
+    "occurred_at": {
+      "description": "When the payment was recorded, ISO 8601 in UTC.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": {
+      "const": "ops-app"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "deposit_id",
+        "job_id",
+        "company",
+        "amount_minor",
+        "fee_minor",
+        "currency",
+        "customer"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "deposit_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "company": {
+          "description": "Slug of the company the job belongs to.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 63
+        },
+        "amount_minor": {
+          "description": "What the customer paid, in cents.",
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 50000
+        },
+        "fee_minor": {
+          "description": "What the platform keeps of the amount, in cents.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000
+        },
+        "currency": {
+          "const": "eur"
+        },
+        "customer": {
+          "description": "The customer's name, masked to the first letters of the first two words; null for a job without an inquiry.",
+          "type": ["string", "null"],
+          "pattern": "^[A-Z]?\\*\\*\\*( [A-Z]?\\*\\*\\*)?$"
+        }
+      }
+    }
+  }
+}
