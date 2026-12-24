@@ -64,7 +64,13 @@ export async function rest(
   caller: Caller,
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   table: 'jobs' | 'job_files',
-  { params, data }: { params?: Record<string, string>; data?: Record<string, unknown> } = {},
+  {
+    params,
+    data,
+  }: {
+    params?: Record<string, string>;
+    data?: Record<string, unknown> | Record<string, unknown>[];
+  } = {},
 ) {
   return request.fetch(supabaseUrl(`/rest/v1/${table}`), {
     method,
@@ -204,9 +210,10 @@ export async function addFile(
   request: APIRequestContext,
   account: Account,
   jobId: string,
-  options: { type?: string; bytes?: Buffer } = {},
+  { name, ...options }: { type?: string; bytes?: Buffer; name?: string } = {},
 ): Promise<FileRow> {
-  const row = newFileRow(account, jobId, options);
+  const made = newFileRow(account, jobId, options);
+  const row = { ...made, original_name: name ?? made.original_name };
   const added = await rest(request, account, 'POST', 'job_files', { data: row });
   expect(added.status(), 'adding the row of a file').toBe(201);
   const uploaded = await storage.upload(
@@ -226,6 +233,9 @@ type Jobs = (options?: { company?: Company; assignee?: Account | null }) => Prom
 /** Objects first: those of a deleted job count against the company until the bucket is emptied. */
 async function removeJob(request: APIRequestContext, company: Company, id: string) {
   const manager: Account = `${company}.manager`;
+  const found = await rest(request, manager, 'GET', 'jobs', { params: { id: `eq.${id}` } });
+  // A test that deletes its job had to remove the files before.
+  if (((await found.json()) as unknown[]).length === 0) return;
   const files = await fileRows(request, manager, id);
   if (files.length > 0) {
     const removed = await storage.remove(

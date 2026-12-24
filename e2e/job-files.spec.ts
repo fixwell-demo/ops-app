@@ -1,12 +1,13 @@
 /** The Attachments panel of a job, on a desktop and on a phone. */
 import type { APIRequestContext, Locator } from '@playwright/test';
 import { expect, gotoNotFound, type Page } from './fixtures';
-import { expectScreen, replay, signInAs, type Account } from './helpers';
+import { confirmDelete, expectScreen, replay, signInAs, type Account } from './helpers';
 import {
   addFile,
   fileRows,
   HTML,
   JPEG,
+  newFileRow,
   PDF,
   PNG,
   POLYGLOT,
@@ -20,6 +21,8 @@ import {
   type Job,
 } from './job-files-helpers';
 
+/** Starts as a PDF and goes on as HTML. */
+const PDF_WITH_HTML = Buffer.concat([Buffer.from('%PDF-'), HTML]);
 const WRONG_TYPE = 'Only JPEG, PNG, WebP and PDF files can be attached.';
 
 const items = (page: Page) => page.getByRole('main').getByRole('listitem');
@@ -88,6 +91,16 @@ async function expectFile(
   const body = await response.body();
   expect(body.length).toBe(bytes.length);
   expect(body).toEqual(bytes);
+}
+
+async function expectSavedAs(request: APIRequestContext, url: string, name: string) {
+  const response = await request.get(url);
+  // Storage quotes the plain `filename` only when it has to; `filename*` always ends the header.
+  expect(response.headers()['content-disposition']).toMatch(/^attachment;/);
+  expect(response.headers()['content-disposition']).toContain(
+    `filename*=UTF-8''${encodeURIComponent(name)}`,
+  );
+  expect(response.headers()['content-disposition']).not.toMatch(/\.(exe|html)\b/);
 }
 
 test('files are attached, opened and deleted by those who may', async ({
@@ -217,7 +230,9 @@ test('the type is that of the bytes, and a name is only ever text', async ({
     ['<img src=x onerror=alert(1)>.png', '<img src=x onerror=alert(1)>.png', 'PNG image', PNG],
     // Only what follows the last slash is kept, the one of a closing tag too.
     ['<b>x</b>.pdf', 'b>.pdf', 'PDF document', PDF],
-    ['scan.jpg', 'scan.jpg', 'PDF document', PDF],
+    // The ending is that of the type, whatever the file was called.
+    ['scan.jpg', 'scan.pdf', 'PDF document', PDF],
+    ['invoice.html', 'invoice.pdf', 'PDF document', PDF_WITH_HTML],
     [long, long, 'PNG image', PNG],
     // A PNG signature with HTML after it passes as a PNG. It is only ever a download from the
     // storage host, typed image/png.
@@ -242,7 +257,74 @@ test('the type is that of the bytes, and a name is only ever text', async ({
     );
   }
   await expectFile(request, await open(page, 'polyglot.png'), POLYGLOT, 'image/png');
+  const invoice = await open(page, 'invoice.pdf');
+  await expectFile(request, invoice, PDF_WITH_HTML, 'application/pdf');
+  await expectSavedAs(request, invoice, 'invoice.pdf');
   expect(dialogs, 'dialogs opened by a file name').toEqual([]);
+});
+
+test('a row written through the API is listed and saved under the ending of its type', async ({
+  page,
+  request,
+  jobs,
+}) => {
+  const job = await jobs();
+  await addFile(request, 'fixwell.dispatcher', job.id, { name: 'x.exe' });
+
+  await openJob(page, 'fixwell.dispatcher', job);
+  await expect(item(page, 'x.png').getByText('x.png', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main')).not.toContainText('x.exe');
+  await expectSavedAs(request, await open(page, 'x.png'), 'x.png');
+});
+
+test('an upload that did not finish can be removed by its uploader, on a done job too', async ({
+  page,
+  request,
+  jobs,
+}, testInfo) => {
+  // A user may hold only three unfinished uploads: each project has an uploader of its own.
+  const uploader = testInfo.project.name === 'phone' ? 'harbourline.tech2' : 'harbourline.tech1';
+  const job = await jobs({ company: 'harbourline', assignee: uploader });
+  const row = newFileRow(uploader, job.id);
+  const added = await rest(request, uploader, 'POST', 'job_files', { data: row });
+  expect(added.status()).toBe(201);
+  const done = await rest(request, 'harbourline.dispatcher', 'PATCH', 'jobs', {
+    params: { id: `eq.${job.id}` },
+    data: { status: 'done' },
+  });
+  expect(await done.json()).toHaveLength(1);
+
+  await openJob(page, uploader, job);
+  const unfinished = item(page, row.original_name);
+  await expect(unfinished).toContainText('Upload did not finish');
+  await expect(unfinished.getByRole('button', { name: /^Open/ })).toHaveCount(0);
+  await deleteControl(unfinished).click();
+  await unfinished.getByRole('button', { name: 'Confirm delete' }).click();
+  await expect(page.getByText('No files yet.')).toBeVisible();
+  expect(await fileRows(request, uploader, job.id)).toEqual([]);
+});
+
+test('a job with files is deleted only after they are removed', async ({ page, request, jobs }) => {
+  const job = await jobs();
+  const blocked = page.getByText("Remove this job's files before deleting it.");
+  await openJob(page, 'fixwell.manager', job);
+  // Added after the page was shown: the delete control is still there, and is refused.
+  await addFile(request, 'fixwell.dispatcher', job.id, { name: 'held.png' });
+  await confirmDelete(page, 'job');
+  await expect(alert(page, "Remove this job's files first.")).toBeVisible();
+
+  await page.reload();
+  await expectScreen(page, job.title);
+  await expect(blocked).toBeVisible();
+  await expect(page.getByText('Delete job', { exact: true })).toHaveCount(0);
+
+  const held = item(page, 'held.png');
+  await deleteControl(held).click();
+  await held.getByRole('button', { name: 'Confirm delete' }).click();
+  await expect(page.getByText('No files yet.')).toBeVisible();
+  await expect(blocked).toHaveCount(0);
+  await confirmDelete(page, 'job');
+  await expect(page).toHaveURL('/jobs');
 });
 
 test('a cancelled job shows its files and takes no more', async ({ page, request, jobs }) => {

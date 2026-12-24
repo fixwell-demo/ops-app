@@ -19,6 +19,10 @@ const nextConfig: NextConfig = {
     agentUpgrade: false,
     // One attached file of 5 MB (5120 kB) with its multipart form; the default is 1 MB.
     serverActions: { bodySizeLimit: '5200kb' },
+    // The proxy holds a request's body in memory before anyone is checked (default 10 MB).
+    // What is longer is cut here, and an action then refuses it by the limit above.
+    // Checked by hand: the answer is then 500, with "Body exceeded" (413) in the server log.
+    proxyClientMaxBodySize: '5300kb',
   },
   async headers() {
     return [{ source: '/:path*', headers: securityHeaders }];

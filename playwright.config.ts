@@ -15,7 +15,8 @@ export default defineConfig({
   reporter: [['list'], ['html', { open: 'never' }]],
   use: { baseURL, browserName: 'chromium', trace: 'retain-on-failure' },
   projects: [
-    { name: 'api', testMatch: apiTests },
+    // One at a time: a user may hold only three unfinished uploads, and tests here keep some.
+    { name: 'api', testMatch: apiTests, workers: 1 },
     { name: 'desktop', testIgnore: apiTests, use: { viewport: { width: 1280, height: 800 } } },
     {
       name: 'phone',
@@ -31,7 +32,8 @@ export default defineConfig({
         url: baseURL,
         // A server already running would not have the sentinel values the tests look for.
         reuseExistingServer: false,
-        env: SENTINEL_ENV,
+        // Many tests are one demo user within a minute: the file actions' limits, raised.
+        env: { ...SENTINEL_ENV, FILE_LIMIT_SCALE: '100' },
         timeout: 180_000,
       },
 });

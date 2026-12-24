@@ -1,7 +1,15 @@
 import { crc32 } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { DEMO_PASSWORD } from '../src/lib/auth/demo-logins';
-import { PASSWORD, PNG, rowFor, SAMPLES, samplePdf, settingsFrom } from './seed-job-files.mjs';
+import {
+  PASSWORD,
+  PNG,
+  rowFor,
+  SAMPLES,
+  samplePdf,
+  seed,
+  settingsFrom,
+} from './seed-job-files.mjs';
 
 /** The chunk types of a PNG, each checked against its CRC. */
 function chunks(png: Buffer) {
@@ -92,5 +100,98 @@ describe('the settings', () => {
 
   it('are asked for by name when one is missing', () => {
     expect(() => settingsFrom({}, '')).toThrow('SUPABASE_URL is not set. Run: npm run env:local');
+  });
+});
+
+describe('seed', () => {
+  type Refusals = {
+    signIn?: string;
+    rows?: Record<string, string>;
+    uploads?: Record<string, string>;
+  };
+
+  /** A stand-in for the demo sign-in of each company. */
+  function fake(refusals: Refusals = {}) {
+    const stored: string[] = [];
+    const taken: string[] = [];
+    const signedOut: string[] = [];
+    const connect = async (company: string) => {
+      if (refusals.signIn === company) return { error: { code: 'invalid_credentials' } };
+      return {
+        userId: 'a-user',
+        signOut: async () => void signedOut.push(company),
+        supabase: {
+          from: () => ({
+            insert: async (row: { original_name: string }) => {
+              const code = refusals.rows?.[row.original_name];
+              return { error: code ? { code, message: 'sb_secret_value' } : null };
+            },
+            delete: () => ({ eq: async (_: string, id: string) => void taken.push(id) }),
+          }),
+          storage: {
+            from: () => ({
+              upload: async (path: string) => {
+                const failed = Object.entries(refusals.uploads ?? {}).find(([id]) =>
+                  path.includes(id),
+                );
+                if (failed) return { error: { statusCode: failed[1], message: 'a token' } };
+                stored.push(path);
+                return { error: null };
+              },
+            }),
+          },
+        },
+      };
+    };
+    return { connect, stored, taken, signedOut };
+  }
+
+  const run = async (refusals: Refusals) => {
+    const stub = fake(refusals);
+    const printed: string[] = [];
+    const failures = await seed(stub.connect, (line: string) => printed.push(line));
+    return { ...stub, printed: printed.join('\n'), failures };
+  };
+
+  it('adds every sample', async () => {
+    const { failures, stored, signedOut } = await run({});
+
+    expect(failures).toBe(0);
+    expect(stored).toHaveLength(4);
+    expect(signedOut).toEqual(['fixwell', 'harbourline']);
+  });
+
+  it('carries on past a sample that fails, and past a company', async () => {
+    const [first, second] = SAMPLES;
+    const rows = { [first.name]: '42501' };
+    const uploads = { [second.fileId]: '403' };
+    const { failures, stored, taken, printed } = await run({ rows, uploads });
+
+    expect(failures).toBe(2);
+    expect(stored).toHaveLength(2);
+    expect(taken).toEqual([second.fileId]);
+    expect(printed).toContain(`failed fixwell ${first.name}: row 42501`);
+    expect(printed).toContain(`failed fixwell ${second.name}: upload 403`);
+    expect(printed).not.toMatch(/sb_secret|token/);
+  });
+
+  it('counts every sample of a company that cannot sign in', async () => {
+    const { failures, stored, printed } = await run({ signIn: 'fixwell' });
+
+    expect(failures).toBe(2);
+    expect(stored).toHaveLength(2);
+    expect(printed).toContain(`failed fixwell ${SAMPLES[0].name}: sign-in invalid_credentials`);
+  });
+
+  it('keeps what is there already', async () => {
+    const [first] = SAMPLES;
+    const { failures, printed, taken } = await run({
+      rows: { [first.name]: '23505' },
+      uploads: { [first.fileId]: '409' },
+    });
+
+    expect(failures).toBe(0);
+    expect(taken).toEqual([]);
+    expect(printed).toContain(`kept  fixwell ${first.name}`);
   });
 });

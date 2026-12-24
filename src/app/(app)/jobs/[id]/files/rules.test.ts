@@ -3,6 +3,18 @@ import type { Role } from '@/lib/auth/session';
 import { mayDeleteFile } from './rules';
 
 describe('mayDeleteFile', () => {
+  // A row whose object was never stored may go, whatever the job's status.
+  it.each([
+    ['technician', true, true],
+    ['dispatcher', true, true],
+    ['dispatcher', false, false],
+    ['manager', false, true],
+  ] as const)('unfinished, %s, own upload %s: %s', (role, own, allowed) => {
+    expect(mayDeleteFile({ role, userId: 'me' }, own ? 'me' : 'someone', 'done', false)).toBe(
+      allowed,
+    );
+  });
+
   const cases: [Role, boolean, 'scheduled' | 'done', boolean][] = [
     ['admin', false, 'done', true],
     ['manager', false, 'done', true],

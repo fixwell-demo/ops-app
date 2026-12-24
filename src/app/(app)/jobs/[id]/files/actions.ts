@@ -2,11 +2,13 @@
 
 import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
+import { headers } from 'next/headers';
 import { z } from 'zod';
 import type { ActionResult } from '@/lib/action-result';
-import { cleanFileName } from '@/lib/files/names';
+import { clientAddress } from '@/lib/client-address';
+import { cleanFileName, downloadName, shownName } from '@/lib/files/names';
 import { sniffType } from '@/lib/files/sniff';
-import { FILE_TYPES, MAX_FILE_BYTES, TOO_LARGE } from '@/lib/files/types';
+import { FILE_BUCKET, FILE_TYPES, MAX_FILE_BYTES, TOO_LARGE } from '@/lib/files/types';
 import {
   authorize,
   FAILED,
@@ -17,16 +19,24 @@ import {
   parseForm,
 } from '@/lib/server-action';
 import { createClient } from '@/lib/supabase/server';
+import { createFileLimit, fileLimitScale } from './limits';
 import { fileIdSchema, uploadSchema } from './schemas';
 
 // Every call uses the caller's session, so the policies of the table and the bucket decide.
 // Neither file names nor signed links are ever logged.
 
-const BUCKET = 'job-files';
 const LINK_SECONDS = 60;
 
 const refuse = (error: string) => ({ ok: false as const, error });
 const LINK_FAILED = refuse('Something went wrong. Please try again.');
+
+const perMinute = (limit: number) => createFileLimit(limit * fileLimitScale());
+const limits = { upload: perMinute(10), link: perMinute(60), remove: perMinute(30) };
+const TOO_MANY = refuse('Too many requests. Try again in a minute.');
+
+/** Counts the call, so it is asked once, before anything is read or stored. */
+const overLimit = async (limit: (typeof limits)['upload'], userId: string) =>
+  !limit(userId, clientAddress(await headers()));
 
 /** Refusals of the database that the caller can be told about. */
 const ROW_REFUSALS: Record<string, ActionResult> = {
@@ -34,6 +44,7 @@ const ROW_REFUSALS: Record<string, ActionResult> = {
   P0006: refuse(
     'This company has reached its file limit. Files are cleared with the nightly reset.',
   ),
+  P0007: refuse('You have unfinished uploads. Remove them or wait a moment, then try again.'),
   '42501': NOT_ALLOWED,
 };
 
@@ -48,6 +59,7 @@ export async function uploadJobFile(
   if (!input.success) return invalid(z.flattenError(input.error).fieldErrors);
   const session = await authorize('file:attach');
   if (!session) return NOT_ALLOWED;
+  if (await overLimit(limits.upload, session.userId)) return TOO_MANY;
 
   const { jobId, file } = input.data;
   const supabase = await createClient({ canPersist: true });
@@ -76,7 +88,8 @@ export async function uploadJobFile(
     company_id: job.data.company_id,
     job_id: jobId,
     object_path: path,
-    original_name: cleanFileName(file.name),
+    // The ending of the type, whatever the file was called.
+    original_name: downloadName(cleanFileName(file.name), type),
     content_type: type,
     size_bytes: bytes.length,
     uploaded_by: session.userId,
@@ -86,7 +99,7 @@ export async function uploadJobFile(
   }
 
   const uploaded = await supabase.storage
-    .from(BUCKET)
+    .from(FILE_BUCKET)
     .upload(path, bytes, { contentType: type, upsert: false, cacheControl: '60' });
   if (uploaded.error) {
     const removed = await supabase
@@ -114,12 +127,13 @@ export async function getJobFileUrl(_previous: unknown, formData: FormData): Pro
   if ('failure' in input) return { ok: false, error: 'Not found.' };
   const session = await authorize('file:read');
   if (!session) return { ok: false, error: 'Not allowed.' };
+  if (await overLimit(limits.link, session.userId)) return TOO_MANY;
 
   const supabase = await createClient({ canPersist: true });
   // Only a file the caller may see has a row here, and the path comes from that row.
   const file = await supabase
     .from('job_files')
-    .select('object_path, original_name')
+    .select('object_path, original_name, content_type')
     .eq('id', input.data.id)
     .eq('company_id', session.companyId)
     .maybeSingle();
@@ -130,9 +144,10 @@ export async function getJobFileUrl(_previous: unknown, formData: FormData): Pro
   if (!file.data) return { ok: false, error: 'Not found.' };
 
   const signed = await supabase.storage
-    .from(BUCKET)
+    .from(FILE_BUCKET)
     .createSignedUrl(file.data.object_path, LINK_SECONDS, {
-      download: cleanFileName(file.data.original_name),
+      // Rebuilt here: a row can be written through the API with any name.
+      download: shownName(file.data.original_name, file.data.content_type),
     });
   if (signed.error) {
     if (signed.error.statusCode === '404') return { ok: false, error: 'Not found.' };
@@ -151,6 +166,7 @@ export async function deleteJobFile(
   // Who may delete which file is the row-level rule's to say.
   const session = await authorize('file:read');
   if (!session) return NOT_ALLOWED;
+  if (await overLimit(limits.remove, session.userId)) return TOO_MANY;
 
   const { id } = input.data;
   const supabase = await createClient({ canPersist: true });
@@ -165,7 +181,7 @@ export async function deleteJobFile(
 
   // The object first: a row cannot be deleted while its object is stored. A refused removal
   // is no error, so the row delete is what tells.
-  const removed = await supabase.storage.from(BUCKET).remove([file.data.object_path]);
+  const removed = await supabase.storage.from(FILE_BUCKET).remove([file.data.object_path]);
   if (removed.error) {
     failed('Removing a file', { code: removed.error.statusCode });
     return FAILED;

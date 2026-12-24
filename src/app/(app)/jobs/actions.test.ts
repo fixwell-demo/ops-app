@@ -83,6 +83,29 @@ describe.each(actions)('$name', ({ action, fields, hidden }) => {
   });
 });
 
+describe('deleteJob of a job with files', () => {
+  const remove = () => deleteJob(null, formData({ id: ID }));
+
+  it('asks for the files to be removed first', async () => {
+    supabase.respond('jobs.delete', { error: { code: '23503', message: 'job has files' } });
+
+    expect(await remove()).toEqual({ ok: false, error: "Remove this job's files first." });
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it('does not take another foreign key for that', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    supabase.respond('jobs.delete', {
+      error: { code: '23503', message: 'violates foreign key constraint "x"' },
+    });
+
+    expect(await remove()).toEqual({
+      ok: false,
+      error: 'Something went wrong. Please try again.',
+    });
+  });
+});
+
 describe('updateJob', () => {
   const save = (change: Partial<typeof edit>) => updateJob(null, formData({ ...edit, ...change }));
 

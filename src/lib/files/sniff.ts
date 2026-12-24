@@ -1,7 +1,7 @@
-import type { FileType } from './types';
+import type { FileContentType } from './types';
 
 /** Leading bytes of each type; null stands for a byte that may be anything. */
-const SIGNATURES: [FileType, (number | null)[]][] = [
+const SIGNATURES: [FileContentType, (number | null)[]][] = [
   ['image/jpeg', [0xff, 0xd8, 0xff]],
   ['image/png', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
   // "RIFF", four bytes of length, "WEBP".
@@ -11,7 +11,7 @@ const SIGNATURES: [FileType, (number | null)[]][] = [
 ];
 
 /** The type of a file by what it starts with: its name and declared type say nothing. */
-export function sniffType(bytes: Uint8Array): FileType | null {
+export function sniffType(bytes: Uint8Array): FileContentType | null {
   const match = SIGNATURES.find(([, signature]) =>
     signature.every((byte, i) => i < bytes.length && (byte === null || bytes[i] === byte)),
   );

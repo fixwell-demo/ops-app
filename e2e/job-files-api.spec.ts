@@ -62,9 +62,11 @@ test('nobody else can reach the files of a job: not tech2, not the other company
   const job = await jobs();
   const file = await addFile(request, 'fixwell.dispatcher', job.id);
   const path = file.object_path;
-  // A row whose object is not stored yet: the one path the bucket would take an upload at.
-  const pending = newFileRow('fixwell.dispatcher', job.id);
-  const added = await rest(request, 'fixwell.dispatcher', 'POST', 'job_files', { data: pending });
+  // A row whose object is not stored yet: the one path the bucket would take an upload at. A
+  // user may hold only three, so those kept by the tests here are the manager's, not the
+  // dispatcher's who uploads through the app in other tests.
+  const pending = newFileRow('fixwell.manager', job.id);
+  const added = await rest(request, 'fixwell.manager', 'POST', 'job_files', { data: pending });
   expect(added.status()).toBe(201);
 
   for (const caller of OUTSIDERS) {
@@ -121,7 +123,7 @@ test('nobody else can reach the files of a job: not tech2, not the other company
 test('a path that is not exactly that of the own row is refused', async ({ request, jobs }) => {
   const job = await jobs();
   const theirs = await jobs({ company: 'harbourline' });
-  const caller = 'fixwell.dispatcher';
+  const caller = 'fixwell.manager';
   const row = newFileRow(caller, job.id);
   const added = await rest(request, caller, 'POST', 'job_files', { data: row });
   expect(added.status()).toBe(201);
@@ -168,7 +170,7 @@ test('a path that is not exactly that of the own row is refused', async ({ reque
 
 test('the bucket refuses a type that is declared and not allowed', async ({ request, jobs }) => {
   const job = await jobs();
-  const caller = 'fixwell.dispatcher';
+  const caller = 'fixwell.manager';
   const row = newFileRow(caller, job.id, { bytes: SVG });
   const added = await rest(request, caller, 'POST', 'job_files', { data: row });
   expect(added.status()).toBe(201);
@@ -264,6 +266,21 @@ test('the rows of the files are closed to others and cannot be changed', async (
     { id: file.id, original_name: file.original_name },
   ]);
   expect(await fileRows(request, 'harbourline.manager', theirs.id)).toEqual([]);
+});
+
+test('four uploads cannot be reserved in one call', async ({ request, jobs }) => {
+  const caller = 'harbourline.tech2';
+  const job = await jobs({ company: 'harbourline', assignee: caller });
+
+  const response = await rest(request, caller, 'POST', 'job_files', {
+    data: Array.from({ length: 4 }, () => newFileRow(caller, job.id)),
+  });
+  // PostgREST answers a custom error code with 500, so the code is what says why.
+  expect(await response.json()).toMatchObject({
+    code: 'P0007',
+    message: 'finish or remove your unfinished uploads first',
+  });
+  expect(await fileRows(request, caller, job.id)).toEqual([]);
 });
 
 // Harbourline, so that the files held here do not add to what the other tests use of Fixwell's

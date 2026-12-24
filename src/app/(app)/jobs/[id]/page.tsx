@@ -13,6 +13,7 @@ import { createClient } from '@/lib/supabase/server';
 import { deleteJob } from '../actions';
 import { EditJobForm } from '../edit-job-form';
 import { Attachments } from './files/attachments';
+import { unfinishedIds } from './files/stored';
 import { ProgressForm } from '../progress-form';
 import { jobIdSchema } from '../schemas';
 
@@ -35,7 +36,9 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
     showFiles
       ? supabase
           .from('job_files')
-          .select('id, original_name, content_type, size_bytes, uploaded_by, created_at')
+          .select(
+            'id, object_path, original_name, content_type, size_bytes, uploaded_by, created_at',
+          )
           .eq('job_id', id.data)
           .eq('company_id', companyId)
           .order('created_at', { ascending: true })
@@ -49,6 +52,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   if (!job.data) notFound();
   const row = job.data;
   const office = can(role, 'job:write');
+  const unfinished = await unfinishedIds(supabase, companyId, row.id, files?.data ?? []);
   const assignee = team.data.find((member) => member.user_id === row.assigned_to);
 
   return (
@@ -86,15 +90,28 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           </Card>
         )}
         {!office && can(role, 'job:progress') && <ProgressForm job={row} />}
-        {files && <Attachments job={row} files={files.data} team={team.data} session={session} />}
-        {can(role, 'job:delete') && (
-          <ConfirmDelete
-            action={deleteJob}
-            id={row.id}
-            label="Delete job"
-            warning="The job is removed for good."
+        {files && (
+          <Attachments
+            job={row}
+            files={files.data}
+            unfinished={unfinished}
+            team={team.data}
+            session={session}
           />
         )}
+        {can(role, 'job:delete') &&
+          (files?.data.length ? (
+            <p className="text-sm text-slate-700">
+              Remove this job&apos;s files before deleting it.
+            </p>
+          ) : (
+            <ConfirmDelete
+              action={deleteJob}
+              id={row.id}
+              label="Delete job"
+              warning="The job is removed for good."
+            />
+          ))}
       </div>
     </>
   );

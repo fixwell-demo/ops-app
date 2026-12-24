@@ -108,14 +108,15 @@ async function readSettings() {
   return settingsFrom(process.env, file);
 }
 
+/** A refusal of the database or of Storage, by its code alone. */
+class Refused extends Error {}
+
 /** Adds one file. Returns false when it was there already. */
 async function addFile(supabase, sample, userId) {
   const row = rowFor(sample, userId);
   const { error: rowError } = await supabase.from('job_files').insert(row);
   // 23505: the row is there from an earlier run, which may have stopped before the upload.
-  if (rowError && rowError.code !== '23505') {
-    throw new Error(`${sample.name}: the row was refused: ${rowError.message}`);
-  }
+  if (rowError && rowError.code !== '23505') throw new Refused(`row ${rowError.code}`);
 
   const { error } = await supabase.storage
     .from(BUCKET)
@@ -125,12 +126,53 @@ async function addFile(supabase, sample, userId) {
 
   // No row without its file: take back the one added above.
   if (!rowError) await supabase.from('job_files').delete().eq('id', row.id);
-  throw new Error(`${sample.name}: the upload was refused: ${error.message}`);
+  throw new Refused(`upload ${error.statusCode}`);
+}
+
+/** An error that is no refusal can quote an address or a token, so only its name is kept. */
+const reason = (error) => (error instanceof Refused ? error.message : error.name);
+
+/**
+ * Adds every sample, carrying on past one that fails.
+ *
+ * @param {(company: string) => Promise<any>} connect signs a company's dispatcher in: gives
+ *   `{ supabase, userId, signOut }`, or `{ error }`
+ * @param {(line: string) => void} print
+ * @returns {Promise<number>} how many samples failed
+ */
+export async function seed(connect, print) {
+  let failures = 0;
+  const fail = (sample, why) => {
+    failures += 1;
+    print(`failed ${sample.company} ${sample.name}: ${why}`);
+  };
+
+  for (const company of new Set(SAMPLES.map((sample) => sample.company))) {
+    const samples = SAMPLES.filter((sample) => sample.company === company);
+    const session = await connect(company).catch((error) => ({ error: { code: error.name } }));
+    if (session.error) {
+      for (const sample of samples) fail(sample, `sign-in ${session.error.code}`);
+      continue;
+    }
+    try {
+      for (const sample of samples) {
+        try {
+          const added = await addFile(session.supabase, sample, session.userId);
+          print(`${added ? 'added' : 'kept '} ${company} ${sample.name}`);
+        } catch (error) {
+          fail(sample, reason(error));
+        }
+      }
+    } finally {
+      await session.signOut();
+    }
+  }
+  return failures;
 }
 
 async function main() {
   const [url, key] = await readSettings();
-  for (const company of new Set(SAMPLES.map((sample) => sample.company))) {
+  const connect = async (company) => {
     const supabase = createClient(url, key, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
@@ -138,16 +180,18 @@ async function main() {
       email: `${company}.dispatcher@example.com`,
       password: PASSWORD,
     });
-    if (error) throw new Error(`Sign-in of the ${company} dispatcher failed: ${error.message}`);
-    try {
-      for (const sample of SAMPLES.filter((s) => s.company === company)) {
-        const added = await addFile(supabase, sample, data.user.id);
-        console.log(`${added ? 'added' : 'kept '} ${company} ${sample.name}`);
-      }
-    } finally {
+    if (error) return { error: { code: error.code ?? error.status } };
+    return {
+      supabase,
+      userId: data.user.id,
       // This session only: the default would sign out every visitor using the same login.
-      await supabase.auth.signOut({ scope: 'local' });
-    }
+      signOut: () => supabase.auth.signOut({ scope: 'local' }),
+    };
+  };
+  const failures = await seed(connect, (line) => console.log(line));
+  if (failures > 0) {
+    console.error(`${failures} of ${SAMPLES.length} sample files failed`);
+    process.exitCode = 1;
   }
 }
 

@@ -38,7 +38,7 @@ export function fakeSupabase(role: Role | null) {
 
   const bucketApi = (bucket: string) =>
     Object.fromEntries(
-      ['upload', 'remove', 'createSignedUrl'].map((method) => [
+      ['upload', 'remove', 'createSignedUrl', 'list'].map((method) => [
         method,
         async (...args: unknown[]): Promise<StorageResult> => {
           storageCalls.push({ bucket, method, args });
@@ -102,7 +102,7 @@ export function fakeSupabase(role: Role | null) {
   const client = {
     auth: {
       getClaims: async () => ({
-        data: role ? { claims: { sub: 'user-1' } } : null,
+        data: role ? { claims: { sub: fake.userId } } : null,
         error: null,
       }),
     },
@@ -114,7 +114,9 @@ export function fakeSupabase(role: Role | null) {
     }),
   };
 
-  return {
+  const fake = {
+    /** Who the session says is signed in. */
+    userId: 'user-1',
     client: client as unknown as Awaited<ReturnType<typeof createClient>>,
     queries,
     calls,
@@ -131,6 +133,7 @@ export function fakeSupabase(role: Role | null) {
     respondOnce: (key: `${string}.${Operation}`, result: Partial<Result>) =>
       queued.set(key, [...(queued.get(key) ?? []), { data: null, error: null, ...result }]),
   };
+  return fake;
 }
 
 export function formData(fields: Record<string, string>): FormData {

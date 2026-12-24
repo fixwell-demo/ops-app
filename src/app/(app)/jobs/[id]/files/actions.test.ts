@@ -1,10 +1,12 @@
 import { revalidatePath } from 'next/cache';
+import { headers } from 'next/headers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Role } from '@/lib/auth/session';
 import { createClient } from '@/lib/supabase/server';
 import { COMPANY_ID, fakeSupabase, formData } from '@/test/fake-supabase';
 import { deleteJobFile, getJobFileUrl, uploadJobFile } from './actions';
 
+vi.mock('next/headers', () => ({ headers: vi.fn() }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
@@ -45,7 +47,12 @@ function signedInAs(role: Role | null) {
     data: { id: JOB, company_id: COMPANY_ID, status: 'scheduled' },
   });
   supabase.respond('job_files.select', {
-    data: { job_id: JOB, object_path: STORED_PATH, original_name: 'tap <1>.png' },
+    data: {
+      job_id: JOB,
+      object_path: STORED_PATH,
+      original_name: 'tap <1>.png',
+      content_type: 'image/png',
+    },
   });
   supabase.respond('job_files.delete', { data: [{ id: FILE }] });
   supabase.respondStorage('createSignedUrl', {
@@ -53,13 +60,27 @@ function signedInAs(role: Role | null) {
   });
 }
 
+const from = (address: string) =>
+  vi
+    .mocked(headers)
+    .mockResolvedValue(
+      new Headers({ 'x-forwarded-for': address }) as Awaited<ReturnType<typeof headers>>,
+    );
+
+// The limits live as long as the module: every test starts well past the window of the last.
+let clock = Date.parse('2027-01-01T00:00:00Z');
+
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime((clock += 3_600_000));
+  from('203.0.113.7');
   logged = vi.spyOn(console, 'error').mockImplementation(() => {});
   signedInAs('dispatcher');
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -99,7 +120,7 @@ describe('uploadJobFile', () => {
       // The type of the bytes, not the one declared or the one the name suggests.
       object_path: `${COMPANY_ID}/${JOB}/${row.id}.pdf`,
       content_type: 'application/pdf',
-      original_name: 'scan.png',
+      original_name: 'scan.pdf',
       size_bytes: PDF.length,
       uploaded_by: 'user-1',
     });
@@ -111,6 +132,37 @@ describe('uploadJobFile', () => {
       { contentType: 'application/pdf', upsert: false, cacheControl: '60' },
     ]);
     expect(revalidatePath).toHaveBeenCalledWith(`/jobs/${JOB}`);
+  });
+
+  it('lists a document by what it is, not by the ending it came with', async () => {
+    await upload(fileOf(PDF, 'invoice.html', 'text/html'));
+
+    expect(supabase.queries[1].values).toMatchObject({ original_name: 'invoice.pdf' });
+  });
+
+  it('says that unfinished uploads are in the way', async () => {
+    supabase.respond('job_files.insert', {
+      error: { code: 'P0007', message: 'finish or remove your unfinished uploads first' },
+    });
+
+    expect(await upload()).toEqual({
+      ok: false,
+      error: 'You have unfinished uploads. Remove them or wait a moment, then try again.',
+    });
+    expect(supabase.storageCalls).toEqual([]);
+  });
+
+  it('leaves no row behind when the upload to a done job fails', async () => {
+    supabase.respond('jobs.select', {
+      data: { id: JOB, company_id: COMPANY_ID, status: 'done' },
+    });
+    supabase.respondStorage('upload', { error: { statusCode: '500', message: 'down' } });
+
+    expect(await upload()).toEqual(FAILED);
+
+    expect(supabase.log.at(-1)).toBe('job_files.delete');
+    // The row went, so there is nothing for the page to show.
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -254,12 +306,32 @@ describe('getJobFileUrl', () => {
 
   it('cleans the stored name again: the row may have been written without the app', async () => {
     supabase.respond('job_files.select', {
-      data: { job_id: JOB, object_path: STORED_PATH, original_name: '../a\u0000b.png' },
+      data: {
+        job_id: JOB,
+        object_path: STORED_PATH,
+        original_name: '../a\u0000b.png',
+        content_type: 'image/png',
+      },
     });
 
     await sign();
 
     expect(supabase.storageCalls[0].args[2]).toEqual({ download: 'ab.png' });
+  });
+
+  it.each([
+    ['invoice.html', 'application/pdf', 'invoice.pdf'],
+    ['before-the-repair.exe', 'image/png', 'before-the-repair.png'],
+    ['x.pdf.exe', 'application/pdf', 'x.pdf'],
+    ['run.hta', 'image/jpeg', 'run.jpg'],
+  ])('saves a row named %s of %s as %s', async (original_name, content_type, saved) => {
+    supabase.respond('job_files.select', {
+      data: { job_id: JOB, object_path: STORED_PATH, original_name, content_type },
+    });
+
+    await sign();
+
+    expect(supabase.storageCalls[0].args[2]).toEqual({ download: saved });
   });
 
   it('answers "Not found." for a file the caller cannot see, signing nothing', async () => {
@@ -321,6 +393,37 @@ describe('deleteJobFile', () => {
 
   it('checks the id', async () => {
     expect(await remove('x')).toMatchObject({ ok: false });
+    expect(supabase.log).toEqual([]);
+  });
+});
+
+describe.each([
+  { name: 'uploadJobFile', limit: 10, run: () => upload() },
+  { name: 'getJobFileUrl', limit: 60, run: () => getJobFileUrl(null, formData({ id: FILE })) },
+  { name: 'deleteJobFile', limit: 30, run: () => deleteJobFile(null, formData({ id: FILE })) },
+])('$name, $limit a minute', ({ limit, run }) => {
+  const TOO_MANY = { ok: false, error: 'Too many requests. Try again in a minute.' };
+  const use = async () => {
+    for (let i = 0; i < limit; i += 1) expect(await run()).toMatchObject({ ok: true });
+    supabase.log.length = 0;
+  };
+
+  it('is limited per user, whatever the address, before any table or file is touched', async () => {
+    await use();
+    from('198.51.100.9');
+
+    expect(await run()).toEqual(TOO_MANY);
+    expect(supabase.log).toEqual([]);
+
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(await run()).toMatchObject({ ok: true });
+  });
+
+  it('is limited per address, whoever is signed in', async () => {
+    await use();
+    supabase.userId = 'user-2';
+
+    expect(await run()).toEqual(TOO_MANY);
     expect(supabase.log).toEqual([]);
   });
 });

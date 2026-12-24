@@ -123,8 +123,10 @@ Photos and PDFs attached to a job, kept in the private Storage bucket `job-files
 - Admins and managers delete any file; an uploader deletes their own while the job is not done.
 - Row-level policies on `job_files` and `storage.objects` enforce this, with every call made in the user's own session.
 - The app takes JPEG, PNG, WebP and PDF, decided by the file's leading bytes, not its name.
-- A permitted user uploading through the Storage API directly is checked by declared type only. So files are only ever linked on the storage host, never embedded or served from the app.
-- The app's links are signed and last 60 seconds.
+- The type check from the file's bytes runs in the app's upload action. A signed-in user who may attach to a job can also upload through the Storage API directly, where only the declared type and the bucket's limits apply, which is why files are never embedded or served from the app's origin and are always downloaded under a name rebuilt from their type.
+- The app asks for links that last 60 seconds. A user who can read a file can also request a link for it through the Storage API with their own token.
+- A job with files cannot be deleted until they are removed. A user may have at most three unfinished uploads, and can remove their own even on a done job.
+- The app limits each user and address to 10 uploads, 60 links and 30 deletions a minute.
 - Limits: 5 MB per file, 10 files per job, 60 per company until the nightly reset.
 - Migration: `supabase/migrations/20261224125045_job_files.sql`. Tests: `supabase/tests/120_job_files.test.sql`, `e2e/job-files.spec.ts` and `e2e/job-files-api.spec.ts`.
 

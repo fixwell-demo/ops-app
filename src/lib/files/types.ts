@@ -8,7 +8,12 @@ export const FILE_TYPES = {
   'application/pdf': { extension: 'pdf', label: 'PDF document' },
 } as const;
 
-export type FileType = keyof typeof FILE_TYPES;
+export type FileContentType = keyof typeof FILE_TYPES;
+
+export const isFileContentType = (value: string): value is FileContentType =>
+  Object.hasOwn(FILE_TYPES, value);
+
+export const FILE_BUCKET = 'job-files';
 
 export const typeLabel = (contentType: string): string =>
   Object.entries(FILE_TYPES).find(([type]) => type === contentType)?.[1].label ?? 'File';
