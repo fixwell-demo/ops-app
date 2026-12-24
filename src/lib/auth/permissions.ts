@@ -13,7 +13,9 @@ export type Action =
   | 'draft:decide'
   | 'file:read'
   | 'file:attach'
-  | 'file:delete';
+  | 'file:delete'
+  | 'deposit:read'
+  | 'deposit:manage';
 
 const OFFICE: readonly Action[] = [
   'inquiry:read',
@@ -25,6 +27,7 @@ const OFFICE: readonly Action[] = [
   'draft:read',
   'file:read',
   'file:attach',
+  'deposit:read',
 ];
 const EVERYTHING: readonly Action[] = [
   ...OFFICE,
@@ -32,6 +35,7 @@ const EVERYTHING: readonly Action[] = [
   'job:delete',
   'draft:decide',
   'file:delete',
+  'deposit:manage',
 ];
 
 // Mirrors the row-level security policies, which are what actually enforce it.

@@ -18,3 +18,7 @@ export const SENTINEL_ENV: Record<string, string> = Object.fromEntries(
 if (Object.keys(SENTINEL_ENV).length === 0) {
   throw new Error('No sentinel values found in the verify:bundle script');
 }
+
+// The server under test calls stripe-mock with it, which only takes a value shaped like a test
+// key. Put together at run time: nothing shaped like a key is written in this repository.
+SENTINEL_ENV.STRIPE_SECRET_KEY = ['sk', 'test', 'bundlechecksentinelstripesecret'].join('_');

@@ -6,6 +6,7 @@ import {
   toDateTimeInput,
   formatAge,
   formatFileSize,
+  formatMoney,
 } from './format';
 
 describe('display', () => {
@@ -72,5 +73,15 @@ describe('formatFileSize', () => {
     [5 * 1024 * 1024, '5.0 MB'],
   ])('writes %i bytes as %s', (bytes, written) => {
     expect(formatFileSize(bytes)).toBe(written);
+  });
+});
+
+describe('formatMoney', () => {
+  it.each([
+    [500, 'eur', '€5.00'],
+    [15050, 'eur', '€150.50'],
+    [50000, 'eur', '€500.00'],
+  ])('writes %i %s as %s', (minor, currency, written) => {
+    expect(formatMoney(minor, currency)).toBe(written);
   });
 });
