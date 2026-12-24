@@ -11,8 +11,8 @@
 -- Storage API, with the service role, by the reset of the demo data.
 --
 -- A company holds 60 files at most, so that the demo logins cannot fill the storage between two
--- resets, and a user holds three rows without an object at most, so that they cannot be reserved
--- without uploading.
+-- resets. A user holds ten rows without an object at most, and with more than three abandoned
+-- ones adds nothing, so that the files cannot be reserved without uploading.
 --
 -- The bucket is made here and not in config.toml: "supabase db push" applies migrations to a
 -- hosted project, and the buckets of config.toml need a command of their own.
@@ -71,7 +71,7 @@ create table public.job_files (
 create index job_files_company_id_job_id_idx
   on public.job_files (company_id, job_id, created_at);
 create index job_files_job_id_idx on public.job_files (job_id);
--- The limit of unfinished uploads counts a user's rows.
+-- The limit per user on rows without an object counts a user's rows.
 create index job_files_uploaded_by_idx on public.job_files (uploaded_by);
 
 -- Helpers of the policies
@@ -212,11 +212,18 @@ as $$
   )
 $$;
 
--- Ten files per job, 60 per company and three unfinished uploads per user, so that one request
--- cannot reserve the company's files without uploading anything. Unfinished is a row whose object
--- is not stored. It runs after the insert policy, so that someone without the job is told nothing
--- about its files, and after the whole statement, so that it counts every row of a multi-row
--- insert. P0004 is assert_failure to PL/pgSQL: a "when others" handler does not catch it.
+-- Ten files per job, 60 per company, and a limit per user on rows whose object is not stored, so
+-- that one request cannot reserve the company's files without uploading anything. It runs after
+-- the insert policy, so that someone without the job is told nothing about its files, and after
+-- the whole statement, so that it counts every row of a multi-row insert. P0004 is
+-- assert_failure to PL/pgSQL: a "when others" handler does not catch it.
+--
+-- Every upload is without its object for a moment, and the demo logins are shared: visitors and
+-- tests upload side by side as one user. So a row younger than 30 seconds is in flight, and a
+-- user holds ten rows without an object at most; an older one is abandoned, and with more than
+-- three of those nothing is added until some are removed. The age is read from the clock: now()
+-- is when this transaction began, which is before rows that were committed while it waited for a
+-- lock. The caller writes created_at, so a date ahead of the clock counts as abandoned too.
 --
 -- Two locks, both held to the end of the transaction, make concurrent inserts take turns, and
 -- each then counts what the ones before it committed:
@@ -234,8 +241,10 @@ security definer
 set search_path = ''
 as $$
 declare
-  -- Null for the database owner, whom the limit of unfinished uploads does not bind.
+  -- Null for the database owner, whom the limit per user does not bind.
   v_caller uuid := (select auth.uid());
+  v_unstored bigint;
+  v_abandoned bigint;
 begin
   if v_caller is not null then
     perform pg_advisory_xact_lock(hashtextextended('job_files:' || v_caller::text, 0));
@@ -258,10 +267,13 @@ begin
   ) > 60 then
     raise exception 'this company has reached its file limit' using errcode = 'P0006';
   end if;
-  if (
-    select count(*) from public.job_files f
-    where f.uploaded_by = v_caller and not private.job_file_stored(f.object_path)
-  ) > 3 then
+  select count(*), count(*) filter (
+      where f.created_at <= clock_timestamp() - interval '30 seconds'
+        or f.created_at > clock_timestamp())
+    into v_unstored, v_abandoned
+  from public.job_files f
+  where f.uploaded_by = v_caller and not private.job_file_stored(f.object_path);
+  if v_unstored > 10 or v_abandoned > 3 then
     raise exception 'finish or remove your unfinished uploads first' using errcode = 'P0007';
   end if;
   return null;

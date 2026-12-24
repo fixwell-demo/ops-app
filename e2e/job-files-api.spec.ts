@@ -268,19 +268,22 @@ test('the rows of the files are closed to others and cannot be changed', async (
   expect(await fileRows(request, 'harbourline.manager', theirs.id)).toEqual([]);
 });
 
-test('four uploads cannot be reserved in one call', async ({ request, jobs }) => {
+test('eleven uploads cannot be reserved in one call', async ({ request, jobs }) => {
   const caller = 'harbourline.tech2';
-  const job = await jobs({ company: 'harbourline', assignee: caller });
+  const first = await jobs({ company: 'harbourline', assignee: caller });
+  const second = await jobs({ company: 'harbourline', assignee: caller });
 
+  // Over two jobs, as one job takes ten files at most.
   const response = await rest(request, caller, 'POST', 'job_files', {
-    data: Array.from({ length: 4 }, () => newFileRow(caller, job.id)),
+    data: Array.from({ length: 11 }, (_, i) => newFileRow(caller, (i < 6 ? first : second).id)),
   });
   // PostgREST answers a custom error code with 500, so the code is what says why.
   expect(await response.json()).toMatchObject({
     code: 'P0007',
     message: 'finish or remove your unfinished uploads first',
   });
-  expect(await fileRows(request, caller, job.id)).toEqual([]);
+  expect(await fileRows(request, caller, first.id)).toEqual([]);
+  expect(await fileRows(request, caller, second.id)).toEqual([]);
 });
 
 // Harbourline, so that the files held here do not add to what the other tests use of Fixwell's

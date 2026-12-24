@@ -5,7 +5,7 @@
 -- deletes the row of storage.objects and, for an upload, rolls the probe back. The tests run the
 -- same statements, with the two settings the service sets on its transaction.
 begin;
-select plan(771);
+select plan(784);
 select tests.create_fixture();
 
 -- The two settings: which operation of the service is running, and that it may delete.
@@ -827,7 +827,8 @@ select is(
     pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher')),
   'accepted', 'once the leftover objects are gone there is room again');
 
--- Three unfinished uploads per user. A row whose object is not stored is unfinished.
+-- Rows without a stored object. Younger than 30 seconds, one is an upload in flight: a user
+-- holds ten at most. Older, it is abandoned: with more than three of those, nothing is added.
 
 delete from public.job_files;
 delete from storage.objects where bucket_id = 'job-files';
@@ -862,40 +863,122 @@ create function pg_temp.too_many() returns text language sql as $$
   select 'P0007 finish or remove your unfinished uploads first'
 $$;
 
-select is(pg_temp.reserve('a_dispatcher', 'a_tech1', 4), pg_temp.too_many(),
-  'one statement cannot reserve four files');
+-- `n` files in one statement, split over the jobs of technicians 1 and 2, as a job takes ten.
+create function pg_temp.spread(label text, n int) returns text language sql as $$
+  select pg_temp.refusal(label, format(
+    'insert into public.job_files (id, company_id, job_id, object_path, original_name,
+       content_type, size_bytes, uploaded_by)
+     select i.id, %1$L, i.job, %1$L || ''/'' || i.job || ''/'' || i.id || ''.png'',
+       ''photo.png'', ''image/png'', 68, %2$L
+     from (select gen_random_uuid() as id,
+             case when g %% 2 = 0 then %3$L::uuid else %4$L::uuid end as job
+           from generate_series(1, %5$s) g) i',
+    tests.company('a'), tests.uid(label), tests.job('a_tech1'), tests.job('a_tech2'), n))
+$$;
+
+-- Sets the age of `n` of a user's rows that have no object, as the database owner.
+create function pg_temp.age(label text, n int, age interval) returns void language sql as $$
+  update public.job_files set created_at = clock_timestamp() - age
+  where id in (
+    select f.id from public.job_files f
+    where f.uploaded_by = tests.uid(label)
+      and not exists (select 1 from storage.objects o
+                      where o.bucket_id = 'job-files' and o.name = f.object_path)
+    order by f.created_at desc, f.id
+    limit n)
+$$;
+
+create function pg_temp.clear() returns void language sql as $$
+  delete from public.job_files;
+$$;
+
+-- Ten in flight
+select is(pg_temp.spread('a_dispatcher', 11), pg_temp.too_many(),
+  'eleven uploads cannot be reserved in one statement');
 select is(pg_temp.rows_of('a_dispatcher'), 0, 'and it leaves no row at all');
-select is(pg_temp.reserve('a_dispatcher', 'a_tech1', 2), 'accepted', 'two unfinished files');
-select is(pg_temp.reserve('a_dispatcher', 'a_tech2'), 'accepted', 'and a third');
+select is(pg_temp.spread('a_dispatcher', 10), 'accepted', 'ten can be in flight');
 select is(pg_temp.reserve('a_dispatcher', 'a_open'), pg_temp.too_many(),
-  'a fourth is refused, on whatever job');
-select is(pg_temp.reserve(w, 'a_tech1', 3), 'accepted', tests.who(w) || ' is not affected')
-from unnest(array['a_manager', 'a_tech1']) w;
-select is(pg_temp.reserve('b_dispatcher', 'b_tech1', 3), 'accepted',
+  'an eleventh is refused, on whatever job');
+select is(pg_temp.reserve(w, 'a_open'), 'accepted', tests.who(w) || ' is not affected')
+from unnest(array['a_manager', 'a_admin']) w;
+select is(pg_temp.reserve('b_dispatcher', 'b_tech1'), 'accepted',
   'nor is a user of another company');
 
-select pg_temp.store(object_path) from public.job_files
-where uploaded_by = tests.uid('a_dispatcher');
-select is(pg_temp.reserve('a_dispatcher', 'a_open', 3), 'accepted',
-  'once the objects are stored there is room for three more');
-select is(pg_temp.reserve('a_dispatcher', 'a_open'), pg_temp.too_many(), 'and no fourth');
+-- Three abandoned
+select pg_temp.clear();
+select is(pg_temp.reserve('a_dispatcher', 'a_tech1', 3), 'accepted', 'setup: 3 rows');
+select pg_temp.age('a_dispatcher', 3, interval '31 seconds');
+select is(pg_temp.reserve('a_dispatcher', 'a_tech1'), 'accepted',
+  'with three abandoned rows a new upload still starts');
+select is(pg_temp.reserve('a_dispatcher', 'a_tech1', 4), 'accepted',
+  'and uploads in flight never count as abandoned');
+select is(pg_temp.reserve('a_dispatcher', 'a_open', 3), pg_temp.too_many(),
+  'abandoned rows count towards the ten as well');
+select is(pg_temp.reserve('a_dispatcher', 'a_open', 2), 'accepted', 'ten in all');
 
-delete from public.job_files
-where id = (select id from public.job_files
-            where job_id = tests.job('a_open') and uploaded_by = tests.uid('a_dispatcher')
-            limit 1);
-select is(pg_temp.reserve('a_dispatcher', 'a_open'), 'accepted',
-  'removing an unfinished row makes room for one');
+select pg_temp.clear();
+select is(pg_temp.reserve('a_dispatcher', 'a_tech1', 4), 'accepted', 'setup: 4 rows');
+select pg_temp.age('a_dispatcher', 4, interval '25 seconds');
+select is(pg_temp.reserve('a_dispatcher', 'a_tech1'), 'accepted',
+  'a row of 25 seconds is still in flight');
+select pg_temp.clear();
+select is(pg_temp.reserve('a_dispatcher', 'a_tech1', 4), 'accepted', 'setup: 4 rows');
+select pg_temp.age('a_dispatcher', 4, interval '31 seconds');
+select is(pg_temp.reserve('a_dispatcher', 'a_open'), pg_temp.too_many(),
+  'with four abandoned rows nothing is added, on whatever job');
+select is(pg_temp.reserve('a_manager', 'a_tech1'), 'accepted',
+  'another user is not affected by them');
 
--- The limit is the user's, across the companies they belong to.
+-- The limits are the user's, across the companies they belong to.
 insert into public.memberships (company_id, user_id, role, display_name)
 values (tests.company('b'), tests.uid('a_dispatcher'), 'dispatcher', 'Also of B');
 select is(
   pg_temp.refusal('a_dispatcher',
     pg_temp.files_sql('b', tests.job('b_tech1'), 'a_dispatcher')),
-  pg_temp.too_many(), 'another company of the same user gives no further slots');
+  pg_temp.too_many(), 'another company of the same user does not lift them');
 delete from public.memberships
 where company_id = tests.company('b') and user_id = tests.uid('a_dispatcher');
+
+select is(
+  pg_temp.would_affect('a_dispatcher',
+    format('delete from public.job_files where id = %L',
+      (select id from public.job_files where uploaded_by = tests.uid('a_dispatcher') limit 1))),
+  '1', 'the uploader can remove an abandoned row');
+delete from public.job_files
+where id = (select id from public.job_files
+            where uploaded_by = tests.uid('a_dispatcher') limit 1);
+select is(pg_temp.reserve('a_dispatcher', 'a_open'), 'accepted',
+  'and with three left a new upload starts');
+
+-- Stored rows never count, however old.
+select pg_temp.clear();
+select is(pg_temp.spread('a_dispatcher', 10), 'accepted', 'setup: 10 rows');
+select pg_temp.store(object_path) from public.job_files
+where uploaded_by = tests.uid('a_dispatcher');
+update public.job_files set created_at = clock_timestamp() - interval '1 day';
+select is(pg_temp.reserve('a_dispatcher', 'a_open', 10), 'accepted',
+  'stored files count neither as in flight nor as abandoned');
+
+-- The age is measured by the clock, not from the start of the transaction: a row committed by a
+-- transaction that started later than this one is in flight too.
+select pg_temp.clear();
+delete from storage.objects where bucket_id = 'job-files';
+select is(pg_temp.reserve('a_dispatcher', 'a_tech1', 4), 'accepted', 'setup: 4 rows');
+select pg_temp.age('a_dispatcher', 4, interval '0');
+select is(pg_temp.reserve('a_dispatcher', 'a_tech1'), 'accepted',
+  'a row dated after the start of the transaction is in flight');
+
+-- The caller writes created_at, so a date ahead of the clock must not keep a row in flight.
+select pg_temp.clear();
+select is(
+  pg_temp.refusal('a_dispatcher', format(
+    'insert into public.job_files (id, company_id, job_id, object_path, original_name,
+       content_type, size_bytes, uploaded_by, created_at)
+     select i.id, %1$L, %2$L, %1$L || ''/'' || %2$L || ''/'' || i.id || ''.png'', ''photo.png'',
+       ''image/png'', 68, %3$L, now() + interval ''1 day''
+     from (select gen_random_uuid() as id from generate_series(1, 4)) i',
+    tests.company('a'), tests.job('a_tech1'), tests.uid('a_dispatcher'))),
+  pg_temp.too_many(), 'rows dated in the future count as abandoned');
 
 -- A job with files cannot be deleted: the rows would cascade and the objects would stay,
 -- counting against the company with nobody able to remove them.
