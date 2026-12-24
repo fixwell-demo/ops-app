@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Runs on main are never cancelled: one of them may be deploying.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   app:
@@ -67,3 +68,65 @@ jobs:
           name: playwright-report
           path: playwright-report/
           retention-days: 7
+
+  # Builds the image on every pull request; publishes it only from main.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: ghcr.io/fixwell-demo/ops-app:${{ github.sha }}
+          build-args: REVISION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # The contract of the server: https://github.com/fixwell-demo/infra/blob/main/docs/deploying-a-project.md
+  deploy:
+    needs: [app, db, e2e, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - name: Deploy
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy "fixwell-ci@$DEPLOY_HOST" "$GITHUB_SHA" < deploy/compose.yml
+      - name: Smoke test
+        run: |
+          url=https://app.fixwelldemo.com
+          deadline=$((SECONDS + 120))
+          until
+            [ "$(curl -fsS --max-time 10 "$url/api/health")" = '{"status":"ok"}' ] &&
+              curl -fsS --max-time 10 "$url/" | grep -F 'Fictional company, demo data' > /dev/null
+          do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "$url did not answer as expected within two minutes"
+              exit 1
+            fi
+            sleep 5
+          done
