@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fixwelldemo.com/contracts/showcase.schema.json",
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "description": "Name of the repository that holds the file."
+    },
+    "entries": {
+      "minItems": 1,
+      "maxItems": 40,
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/plannedEntry"
+          },
+          {
+            "$ref": "#/$defs/liveEntry"
+          }
+        ]
+      },
+      "description": "One entry per demonstrated feature."
+    }
+  },
+  "required": [
+    "project",
+    "entries"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "plannedEntry": {
+      "type": "object",
+      "properties": {
+        "skill": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "Slug of the skill, unique across the organization."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^\\p{C}\\u2028\\u2029]*$",
+          "description": "Name of the feature."
+        },
+        "summary": {
+          "description": "Longer text about what the feature shows.",
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 600,
+              "pattern": "^(?:[^\\p{C}\\u2028\\u2029]|\\n)*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tests": {
+          "description": "Path of the tests in the repository.",
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^(?!\\/)(?!.*(^|\\/)\\.\\.?(\\/|$))[A-Za-z0-9._/@+()[\\]-]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runs": {
+          "description": "Public endpoint that returns the last runs. Its host must be fixwelldemo.com or a subdomain of it.",
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 300,
+              "allOf": [
+                {
+                  "pattern": "^https:\\/\\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::\\d{1,5})?(?:[/?#][^\\s\\p{C}]*)?$"
+                },
+                {
+                  "pattern": "^https:\\/\\/(?:[A-Za-z0-9-]+\\.)*fixwelldemo\\.com(?:[/?#].*)?$"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "type": "string",
+          "const": "planned",
+          "description": "The feature cannot be tried yet."
+        },
+        "url": {
+          "description": "Where a visitor can try the feature.",
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 300,
+              "pattern": "^https:\\/\\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::\\d{1,5})?(?:[/?#][^\\s\\p{C}]*)?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "try": {
+          "description": "What a visitor should do to try it.",
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 600,
+              "pattern": "^(?:[^\\p{C}\\u2028\\u2029]|\\n)*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "description": "Path of the source in the repository.",
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^(?!\\/)(?!.*(^|\\/)\\.\\.?(\\/|$))[A-Za-z0-9._/@+()[\\]-]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "skill",
+        "title",
+        "status"
+      ],
+      "additionalProperties": false,
+      "title": "Planned feature"
+    },
+    "liveEntry": {
+      "type": "object",
+      "properties": {
+        "skill": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "Slug of the skill, unique across the organization."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^\\p{C}\\u2028\\u2029]*$",
+          "description": "Name of the feature."
+        },
+        "summary": {
+          "description": "Longer text about what the feature shows.",
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 600,
+              "pattern": "^(?:[^\\p{C}\\u2028\\u2029]|\\n)*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tests": {
+          "description": "Path of the tests in the repository.",
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^(?!\\/)(?!.*(^|\\/)\\.\\.?(\\/|$))[A-Za-z0-9._/@+()[\\]-]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runs": {
+          "description": "Public endpoint that returns the last runs. Its host must be fixwelldemo.com or a subdomain of it.",
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 300,
+              "allOf": [
+                {
+                  "pattern": "^https:\\/\\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::\\d{1,5})?(?:[/?#][^\\s\\p{C}]*)?$"
+                },
+                {
+                  "pattern": "^https:\\/\\/(?:[A-Za-z0-9-]+\\.)*fixwelldemo\\.com(?:[/?#].*)?$"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "type": "string",
+          "const": "live",
+          "description": "A visitor can try the feature."
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 300,
+          "pattern": "^https:\\/\\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::\\d{1,5})?(?:[/?#][^\\s\\p{C}]*)?$",
+          "description": "Where a visitor can try the feature."
+        },
+        "try": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 600,
+          "pattern": "^(?:[^\\p{C}\\u2028\\u2029]|\\n)*$",
+          "description": "What a visitor should do to try it."
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^(?!\\/)(?!.*(^|\\/)\\.\\.?(\\/|$))[A-Za-z0-9._/@+()[\\]-]+$",
+          "description": "Path of the source in the repository."
+        }
+      },
+      "required": [
+        "skill",
+        "title",
+        "status",
+        "url",
+        "try",
+        "source"
+      ],
+      "additionalProperties": false,
+      "title": "Live feature"
+    }
+  },
+  "title": "showcase.yml",
+  "description": "The file every repository of the organization keeps at its root. The hub builds one page per entry and fails its build on a file that does not match. A key with no value means \"not yet\". Skill slugs must be unique across the organization."
+}
