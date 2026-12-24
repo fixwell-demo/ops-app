@@ -5,11 +5,14 @@
 -- deletes the row of storage.objects and, for an upload, rolls the probe back. The tests run the
 -- same statements, with the two settings the service sets on its transaction.
 begin;
-select plan(710);
+select plan(771);
 select tests.create_fixture();
 
--- What the Storage service sets before a standard upload and before any delete.
-select set_config('storage.operation', 'storage.object.upload', true);
+-- The two settings: which operation of the service is running, and that it may delete.
+create function pg_temp.operation(name text) returns void language sql as $$
+  select set_config('storage.operation', name, true)
+$$;
+select pg_temp.operation('storage.object.upload');
 select set_config('storage.allow_delete_query', 'true', true);
 
 create function pg_temp.office(label text) returns boolean language sql as $$
@@ -384,14 +387,21 @@ select is(
   tests.who(w) || ' deleting every file removes only those they may')
 from tests.signed_in() w;
 
+-- No object is stored yet: the uploader can always take back such a row, whatever the job's
+-- status, so that a failed upload never leaves a row that only a manager can remove.
 update public.jobs set status = 'done' where id in (tests.job('a_tech1'), tests.job('a_open'));
 select is(
   pg_temp.would_affect(w, pg_temp.drop_row(pg_temp.fid(s.n))),
-  case when pg_temp.may_remove(w, s.job, s.uploader, true) then '1' else '0' end,
-  tests.who(w) || case when pg_temp.boss(w) then ' can still' else ' can no longer' end
-    || ' remove file ' || s.n || ' once job ' || s.job || ' is done')
+  case when pg_temp.may_remove(w, s.job, s.uploader, false) then '1' else '0' end,
+  tests.who(w) || case when pg_temp.may_remove(w, s.job, s.uploader, false)
+    then ' can' else ' cannot' end
+    || ' remove the unfinished file ' || s.n || ' of job ' || s.job || ', which is done')
 from unnest(array['a_admin', 'a_manager', 'a_dispatcher', 'a_tech1']) w, seeded s
 where s.n in (1, 2, 6);
+update public.jobs set status = 'cancelled' where id = tests.job('a_tech1');
+select is(
+  pg_temp.would_affect('a_tech1', pg_temp.drop_row(pg_temp.fid(1))), '1',
+  'the uploader removes their unfinished row from a cancelled job');
 update public.jobs set status = 'assigned' where id = tests.job('a_tech1');
 update public.jobs set status = 'scheduled' where id = tests.job('a_open');
 
@@ -414,6 +424,7 @@ select pg_temp.store(tests.company('b') || '/' || tests.job('a_tech1') || '/' ||
   || '.png');
 select pg_temp.store(m.name) from pg_temp.malformed() m where m.name is not null;
 
+select pg_temp.operation('storage.object.list');
 select is(
   tests.read_as(w, $$ select name from storage.objects where bucket_id = 'job-files' $$),
   (select array(select pg_temp.path(s.job, pg_temp.fid(s.n)) from seeded s
@@ -422,6 +433,8 @@ select is(
 from pg_temp.people() w;
 
 -- storage.objects: no overwrite
+
+select pg_temp.operation('storage.object.upload');
 
 select is(
   tests.attempt(w,
@@ -449,6 +462,9 @@ select is(
 from unnest(array['a_admin', 'a_manager', 'a_tech1']) w;
 
 -- storage.objects: who removes
+-- With its object stored, the rules of the status apply again.
+
+select pg_temp.operation('storage.object.delete_many');
 
 select is(
   pg_temp.would_affect(w, pg_temp.drop_object(pg_temp.path(s.job, pg_temp.fid(s.n)))),
@@ -464,6 +480,10 @@ select is(
   tests.who(w) || ' and the object of technician 1 on a job that is done: '
     || case when pg_temp.boss(w) then 'removable' else 'kept' end)
 from unnest(array['a_admin', 'a_manager', 'a_dispatcher', 'a_tech1']) w;
+select is(
+  pg_temp.would_affect(w, pg_temp.drop_row(pg_temp.fid(1))), '0',
+  tests.who(w) || ' cannot remove the row of a stored file of a job that is done')
+from unnest(array['a_admin', 'a_dispatcher', 'a_tech1']) w;
 update public.jobs set status = 'assigned' where id = tests.job('a_tech1');
 
 -- The object first, then the row.
@@ -488,6 +508,8 @@ from pg_temp.people() w;
 
 -- storage.objects: who uploads
 
+select pg_temp.operation('storage.object.upload');
+
 delete from public.job_files;
 delete from storage.objects where bucket_id = 'job-files';
 
@@ -511,12 +533,12 @@ select is(
   tests.who(w) || ' cannot upload to the row of someone else')
 from unnest(array['a_admin', 'a_dispatcher', 'b_admin']) w;
 
-select set_config('storage.operation', 'storage.object.sign_upload_url', true);
+select pg_temp.operation('storage.object.sign_upload_url');
 select is(
   pg_temp.try_upload('a_tech1', pg_temp.path('a_tech1', pg_temp.fid(1))),
   '42501 unchanged',
   'no signed upload link can be made, which would let anyone holding it upload later');
-select set_config('storage.operation', 'storage.object.upload', true);
+select pg_temp.operation('storage.object.upload');
 
 update public.jobs set status = 'cancelled' where id = tests.job('a_tech1');
 select is(
@@ -544,6 +566,87 @@ from (values
    tests.company('a') || '/' || tests.job('b_tech1') || '/' || pg_temp.fid(1) || '.png')
 ) v(what, name), unnest(array['a_admin', 'a_tech1', 'b_admin', 'b_tech1']) w;
 
+-- storage.objects: the operations each policy answers. Anything else, and anything a later
+-- version of the service adds, is refused. The path is that of the technician's own row.
+
+create function pg_temp.upload_by(operation text, label text, name text) returns text
+language plpgsql as $$
+declare
+  result text;
+begin
+  perform pg_temp.operation(operation);
+  -- Rolled back, so that each operation meets the same empty path.
+  result := pg_temp.would_affect(label, pg_temp.object_sql(name, label));
+  perform pg_temp.operation('storage.object.upload');
+  return result;
+end $$;
+
+create function pg_temp.read_by(operation text, label text) returns text
+language plpgsql as $$
+declare
+  result text;
+begin
+  perform pg_temp.operation(operation);
+  result := tests.read_as(label,
+    'select count(*) from storage.objects where bucket_id = ''job-files''');
+  perform pg_temp.operation('storage.object.upload');
+  return result;
+end $$;
+
+-- Without a WHERE clause the delete policy stands alone, whatever the select policy shows.
+create function pg_temp.delete_by(operation text, label text) returns text
+language plpgsql as $$
+declare
+  result text;
+begin
+  perform pg_temp.operation(operation);
+  result := pg_temp.would_affect(label, 'delete from storage.objects');
+  perform pg_temp.operation('storage.object.upload');
+  return result;
+end $$;
+
+-- The uploads above were kept.
+delete from storage.objects where bucket_id = 'job-files';
+
+select is(
+  pg_temp.upload_by(o, 'a_tech1', pg_temp.path('a_tech1', pg_temp.fid(1))),
+  'error 42501',
+  'an object is not written by the operation "' || o || '"')
+from unnest(array['storage.object.copy', 'storage.object.move', 'storage.object.upload_update',
+  'storage.object.upload_signed', 'storage.tus.upload.create', 'storage.tus.upload.part',
+  'storage.s3.upload', 'storage.s3.upload.complete_multipart', 'storage.s3.object.copy',
+  'storage.object.added_later', '']) o;
+select is(
+  pg_temp.upload_by('storage.object.upload', 'a_tech1',
+    pg_temp.path('a_tech1', pg_temp.fid(1))),
+  '1', 'a standard upload writes it');
+
+select pg_temp.store(pg_temp.path('a_tech1', pg_temp.fid(1)));
+
+select is(
+  pg_temp.read_by(o, 'a_tech1'), '{1}',
+  'who sees the job reads its object by the operation ' || o)
+from unnest(array['storage.object.get_authenticated', 'storage.object.sign',
+  'storage.object.sign_many', 'storage.object.list', 'storage.object.list_v2',
+  'storage.object.delete', 'storage.object.delete_many']) o;
+select is(
+  pg_temp.read_by(o, 'a_tech1'), '{0}',
+  'no object is read by the operation "' || o || '"')
+from unnest(array['storage.object.copy', 'storage.object.move', 'storage.object.upload',
+  'storage.s3.object.get', 'storage.s3.object.list', 'storage.s3.object.copy',
+  'storage.render.image_authenticated', 'storage.object.added_later', '']) o;
+
+select is(
+  pg_temp.delete_by(o, 'a_admin'), '1',
+  'an object is removed by the operation ' || o)
+from unnest(array['storage.object.delete', 'storage.object.delete_many']) o;
+select is(
+  pg_temp.delete_by(o, 'a_admin'), '0',
+  'no object is removed by the operation "' || o || '"')
+from unnest(array['storage.object.upload', 'storage.object.list', 'storage.object.move',
+  'storage.s3.object.delete', 'storage.s3.object.delete_many',
+  'storage.object.added_later', '']) o;
+
 -- Another bucket is out of reach of these policies.
 
 delete from public.job_files;
@@ -552,15 +655,18 @@ insert into storage.buckets (id, name) values ('other-bucket', 'other-bucket');
 select pg_temp.add_row('a_tech1', pg_temp.fid(1), 'a_admin');
 select pg_temp.store(pg_temp.path('a_tech1', pg_temp.fid(1)), 'other-bucket');
 
+select pg_temp.operation('storage.object.list');
 select is(
   tests.read_as(w, $$ select name from storage.objects where bucket_id = 'other-bucket' $$),
   '{}', tests.who(w) || ' sees nothing in another bucket')
 from unnest(array['a_admin', 'a_tech1', 'anon']) w;
+select pg_temp.operation('storage.object.delete_many');
 select is(
   pg_temp.would_affect(w,
     pg_temp.drop_object(pg_temp.path('a_tech1', pg_temp.fid(1)), 'other-bucket')),
   '0', tests.who(w) || ' removes nothing from another bucket')
 from unnest(array['a_admin', 'a_tech1', 'anon']) w;
+select pg_temp.operation('storage.object.upload');
 select is(
   tests.attempt(w,
     pg_temp.object_sql(pg_temp.path('a_tech1', pg_temp.fid(1), 'pdf'), w, 'other-bucket'),
@@ -571,7 +677,7 @@ from unnest(array['a_admin', 'a_tech1', 'anon']) w;
 -- Ten files per job
 
 delete from public.job_files;
-select pg_temp.add_row('a_tech1', pg_temp.fid(n), 'a_dispatcher') from generate_series(1, 9) n;
+select pg_temp.add_row('a_tech1', pg_temp.fid(n), 'a_manager') from generate_series(1, 9) n;
 
 select is(
   pg_temp.limit_attempt('a_dispatcher',
@@ -627,7 +733,7 @@ $$;
 
 create function pg_temp.fill(job uuid, n int) returns void language plpgsql as $$
 begin
-  execute pg_temp.files_sql('a', job, 'a_dispatcher', n);
+  execute pg_temp.files_sql('a', job, 'a_manager', n);
 end $$;
 
 create function pg_temp.files_of(c text) returns int language sql as $$
@@ -701,16 +807,13 @@ select is(
     pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher')),
   'accepted', 'a row and its stored object are one file');
 
-select is(
-  tests.effect('a_manager',
-    format('delete from public.jobs where id = %L', pg_temp.extra_job('a', 3)),
-    'select pg_temp.files_of(''a'')::text'),
-  '50', 'deleting a job with ten stored files takes their rows');
+delete from public.job_files where job_id = pg_temp.extra_job('a', 3);
+select is(pg_temp.files_of('a'), 50, 'ten rows are gone and their objects are not');
 select is(
   pg_temp.limit_attempt('a_dispatcher',
     pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher')),
   'error P0006',
-  'its stored objects still count, so deleting jobs does not make room');
+  'objects without rows still count, so they make no room');
 select is(
   pg_temp.limit_attempt('b_dispatcher',
     pg_temp.files_sql('b', tests.job('b_tech1'), 'b_dispatcher')),
@@ -724,36 +827,148 @@ select is(
     pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher')),
   'accepted', 'once the leftover objects are gone there is room again');
 
+-- Three unfinished uploads per user. A row whose object is not stored is unfinished.
+
 delete from public.job_files;
 delete from storage.objects where bucket_id = 'job-files';
-select pg_temp.add_row('a_tech1', pg_temp.fid(n), 'a_dispatcher') from generate_series(1, 9) n;
 
--- Deleting what the files hang on
+create function pg_temp.refusal(label text, statement text) returns text
+language plpgsql as $$
+declare
+  result text := 'accepted';
+begin
+  perform tests.login_as(label);
+  begin
+    execute statement;
+  exception when others then
+    result := sqlstate || ' ' || sqlerrm;
+  end;
+  perform tests.logout();
+  return result;
+end $$;
+
+-- `n` files of a job of company A, added by `label` in their own name in one statement.
+create function pg_temp.reserve(label text, job text, n int default 1) returns text
+language sql as $$
+  select pg_temp.refusal(label,
+    pg_temp.files_sql(split_part(job, '_', 1), tests.job(job), label, n))
+$$;
+
+create function pg_temp.rows_of(label text) returns int language sql as $$
+  select count(*)::int from public.job_files where uploaded_by = tests.uid(label)
+$$;
+
+create function pg_temp.too_many() returns text language sql as $$
+  select 'P0007 finish or remove your unfinished uploads first'
+$$;
+
+select is(pg_temp.reserve('a_dispatcher', 'a_tech1', 4), pg_temp.too_many(),
+  'one statement cannot reserve four files');
+select is(pg_temp.rows_of('a_dispatcher'), 0, 'and it leaves no row at all');
+select is(pg_temp.reserve('a_dispatcher', 'a_tech1', 2), 'accepted', 'two unfinished files');
+select is(pg_temp.reserve('a_dispatcher', 'a_tech2'), 'accepted', 'and a third');
+select is(pg_temp.reserve('a_dispatcher', 'a_open'), pg_temp.too_many(),
+  'a fourth is refused, on whatever job');
+select is(pg_temp.reserve(w, 'a_tech1', 3), 'accepted', tests.who(w) || ' is not affected')
+from unnest(array['a_manager', 'a_tech1']) w;
+select is(pg_temp.reserve('b_dispatcher', 'b_tech1', 3), 'accepted',
+  'nor is a user of another company');
+
+select pg_temp.store(object_path) from public.job_files
+where uploaded_by = tests.uid('a_dispatcher');
+select is(pg_temp.reserve('a_dispatcher', 'a_open', 3), 'accepted',
+  'once the objects are stored there is room for three more');
+select is(pg_temp.reserve('a_dispatcher', 'a_open'), pg_temp.too_many(), 'and no fourth');
+
+delete from public.job_files
+where id = (select id from public.job_files
+            where job_id = tests.job('a_open') and uploaded_by = tests.uid('a_dispatcher')
+            limit 1);
+select is(pg_temp.reserve('a_dispatcher', 'a_open'), 'accepted',
+  'removing an unfinished row makes room for one');
+
+-- The limit is the user's, across the companies they belong to.
+insert into public.memberships (company_id, user_id, role, display_name)
+values (tests.company('b'), tests.uid('a_dispatcher'), 'dispatcher', 'Also of B');
+select is(
+  pg_temp.refusal('a_dispatcher',
+    pg_temp.files_sql('b', tests.job('b_tech1'), 'a_dispatcher')),
+  pg_temp.too_many(), 'another company of the same user gives no further slots');
+delete from public.memberships
+where company_id = tests.company('b') and user_id = tests.uid('a_dispatcher');
+
+-- A job with files cannot be deleted: the rows would cascade and the objects would stay,
+-- counting against the company with nobody able to remove them.
+
+delete from public.job_files;
+delete from storage.objects where bucket_id = 'job-files';
+select pg_temp.add_row('a_tech1', pg_temp.fid(1), 'a_dispatcher');
+
+create function pg_temp.drop_job(job text) returns text language sql as $$
+  select format('delete from public.jobs where id = %L', tests.job(job))
+$$;
+
+select is(
+  pg_temp.refusal(w, pg_temp.drop_job('a_tech1')), '23503 job has files',
+  tests.who(w) || ' cannot delete a job that has a file row')
+from unnest(array['a_admin', 'a_manager']) w;
+select is(
+  pg_temp.would_affect(w, pg_temp.drop_job('a_tech1')), '0',
+  tests.who(w) || ' deletes nothing and learns nothing about the files')
+from unnest(array['a_dispatcher', 'a_tech1', 'b_manager']) w;
+select throws_ok(pg_temp.drop_job('a_tech1'), '23503', 'job has files',
+  'the database owner cannot delete it either');
+-- The service role has no access to the helpers, so the statement is built before the switch.
+select set_config('test.statement', pg_temp.drop_job('a_tech1'), true),
+  set_config('test.refusal', 'accepted', true);
+set local role service_role;
+do $$
+begin
+  execute current_setting('test.statement');
+exception when others then
+  perform set_config('test.refusal', sqlstate || ' ' || sqlerrm, true);
+end $$;
+reset role;
+select is(current_setting('test.refusal'), '23503 job has files', 'nor can the service role');
+
+select is(
+  pg_temp.would_affect('a_manager', pg_temp.drop_job('a_tech2')), '1',
+  'another job of the company, with no file, is deleted as before');
 
 select pg_temp.store(pg_temp.path('a_tech1', pg_temp.fid(1)));
 select is(
-  tests.effect('a_admin',
-    format('delete from public.jobs where id = %L', tests.job('a_tech1')),
-    format('select count(*)::text from public.job_files where job_id = %L',
-      tests.job('a_tech1'))),
-  '0', 'deleting a job removes the rows of its files, stored objects or not');
+  pg_temp.refusal('a_manager', pg_temp.drop_job('a_tech1')), '23503 job has files',
+  'a job with a stored file cannot be deleted');
+delete from public.job_files where id = pg_temp.fid(1);
 select is(
-  (select count(*)::int from storage.objects
-   where bucket_id = 'job-files' and name = pg_temp.path('a_tech1', pg_temp.fid(1))),
-  1, 'its objects stay, as the database cannot delete stored bytes');
-select is(
-  tests.read_as(w, $$ select name from storage.objects where bucket_id = 'job-files' $$),
-  '{}', tests.who(w) || ' cannot reach the object of a deleted job')
-from unnest(array['a_admin', 'a_manager', 'a_tech1']) w;
-select is(
-  pg_temp.would_affect('a_admin',
-    pg_temp.drop_object(pg_temp.path('a_tech1', pg_temp.fid(1)))),
-  '0', 'not even an admin, who leaves it to the reset of the bucket');
+  pg_temp.refusal('a_manager', pg_temp.drop_job('a_tech1')), '23503 job has files',
+  'nor one with a stored object and no row');
 
+select pg_temp.operation('storage.object.delete_many');
+select is(
+  tests.effect('a_manager', pg_temp.drop_object(pg_temp.path('a_tech1', pg_temp.fid(1))),
+    'select count(*)::text from storage.objects where bucket_id = ''job-files'''),
+  '0', 'the manager removes the object');
+select is(
+  tests.effect('a_manager', pg_temp.drop_job('a_tech1'),
+    format('select count(*)::text from public.jobs where id = %L', tests.job('a_tech1'))),
+  '0', 'and then the job is deleted');
+
+-- A company goes with everything it has, files or not.
+select pg_temp.add_row('a_open', pg_temp.fid(2), 'a_dispatcher');
+select pg_temp.add_row('a_open', pg_temp.fid(3), 'a_dispatcher');
+select pg_temp.store(pg_temp.path('a_open', pg_temp.fid(2)));
 delete from public.companies where id = tests.company('a');
 select is(
+  (select count(*)::int from public.jobs where company_id = tests.company('a')), 0,
+  'deleting a company removes its jobs, files or not');
+select is(
   (select count(*)::int from public.job_files where company_id = tests.company('a')), 0,
-  'deleting a company removes the rows of its files');
+  'and the rows of their files');
+select is(
+  (select count(*)::int from storage.objects
+   where bucket_id = 'job-files' and name = pg_temp.path('a_open', pg_temp.fid(2))),
+  1, 'the object stays, as the database cannot delete stored bytes');
 
 select * from finish();
 rollback;

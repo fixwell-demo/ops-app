@@ -1,6 +1,6 @@
 -- Schema-wide rules, so that a table or view added later cannot silently skip them.
 begin;
-select plan(59);
+select plan(64);
 select tests.create_fixture();
 
 create function pg_temp.tables_without_rls() returns setof text language sql as $$
@@ -109,6 +109,17 @@ create function pg_temp.unrestricted_storage_policies() returns setof text langu
       or coalesce(qual, with_check) !~ '^\(\(bucket_id = ''job-files''::text\) AND ')
 $$;
 
+-- A new way to write an object (copy, resumable, S3, or one a later version of the service
+-- adds) has to fail closed: each policy that writes names the operations it answers, joined by
+-- "and" right after the bucket. A list of what is refused would let the next one through.
+create function pg_temp.storage_writes_without_allow_list() returns setof text
+language sql as $$
+  select policyname::text from pg_policies
+  where schemaname = 'storage' and cmd in ('INSERT', 'ALL')
+    and coalesce(with_check, qual, '') !~ ('^\(\(bucket_id = ''job-files''::text\) AND '
+      || 'storage\.allow_any_operation\(ARRAY\[[^]]+\]\)( AND |\)$)')
+$$;
+
 select has_table('public'::name, t::name, 'table public.' || t || ' exists')
 from unnest(array['companies', 'memberships', 'inquiries', 'jobs', 'inbound_events',
   'reply_drafts', 'outbox', 'job_files']) t;
@@ -190,6 +201,9 @@ select ok(not has_any_column_privilege('authenticated', 'public.job_files', 'upd
 select is_empty('select pg_temp.unrestricted_storage_policies()',
   'every policy on storage is for signed-in users, on the job-files bucket, and none updates');
 
+select is_empty('select pg_temp.storage_writes_without_allow_list()',
+  'every insert policy on storage names the operations it answers');
+
 -- Helper functions of the policies.
 select has_function('private', 'my_company_ids', array[]::text[],
   'private.my_company_ids() exists');
@@ -266,6 +280,26 @@ drop policy guard_probe_any_bucket on storage.objects;
 drop policy guard_probe_either on storage.objects;
 drop policy guard_probe_public on storage.objects;
 drop policy guard_probe_update on storage.objects;
+
+create policy guard_probe_no_list on storage.objects for insert to authenticated
+  with check (bucket_id = 'job-files' and name <> '');
+create policy guard_probe_deny_list on storage.objects for insert to authenticated
+  with check (bucket_id = 'job-files' and not storage.allow_only_operation('object.copy'));
+create policy guard_probe_list_or on storage.objects for insert to authenticated
+  with check (bucket_id = 'job-files'
+    and (storage.allow_any_operation(array['object.upload']) or name <> ''));
+create policy guard_probe_list on storage.objects for insert to authenticated
+  with check (bucket_id = 'job-files' and storage.allow_any_operation(array['object.upload'])
+    and name <> '');
+select ok(p in (select pg_temp.storage_writes_without_allow_list()),
+  'the guard reports the insert policy ' || p)
+from unnest(array['guard_probe_no_list', 'guard_probe_deny_list', 'guard_probe_list_or']) p;
+select ok('guard_probe_list' not in (select pg_temp.storage_writes_without_allow_list()),
+  'the guard accepts an insert policy with the allow-list');
+drop policy guard_probe_no_list on storage.objects;
+drop policy guard_probe_deny_list on storage.objects;
+drop policy guard_probe_list_or on storage.objects;
+drop policy guard_probe_list on storage.objects;
 
 select * from finish();
 rollback;
