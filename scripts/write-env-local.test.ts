@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeEnvFile, publicValues } from './write-env-local.mjs';
+import { inboundValues, mergeEnvFile, publicValues } from './write-env-local.mjs';
 
 const STATUS = [
   'ANON_KEY="legacy"',
@@ -30,5 +30,44 @@ describe('mergeEnvFile', () => {
 
   it('replaces them and keeps unrelated lines', () => {
     expect(mergeEnvFile('# mine\nOTHER=x\nA=old\n', { A: 'new' })).toBe('# mine\nOTHER=x\nA=new\n');
+  });
+});
+
+describe('inboundValues', () => {
+  const generate = () => 'generated-not-real';
+
+  it('generates a secret and names the demo company', () => {
+    expect(inboundValues('', '', generate)).toEqual({
+      INBOUND_HMAC_SECRET: 'generated-not-real',
+      INBOUND_COMPANY_SLUG: 'fixwell',
+    });
+  });
+
+  it('keeps what the function file holds', () => {
+    const current = 'INBOUND_HMAC_SECRET=kept-not-real\nINBOUND_COMPANY_SLUG=harbourline\n';
+
+    expect(inboundValues(current, 'INBOUND_HMAC_SECRET=other\n', generate)).toEqual({
+      INBOUND_HMAC_SECRET: 'kept-not-real',
+      INBOUND_COMPANY_SLUG: 'harbourline',
+    });
+  });
+
+  it('takes the secret of the sender when the function has none', () => {
+    const local = 'INBOUND_HMAC_SECRET=senders-not-real\n';
+
+    expect(inboundValues('', local, generate).INBOUND_HMAC_SECRET).toBe('senders-not-real');
+  });
+
+  it('replaces an empty secret', () => {
+    const empty = 'INBOUND_HMAC_SECRET=\n';
+
+    expect(inboundValues(empty, empty, generate).INBOUND_HMAC_SECRET).toBe('generated-not-real');
+  });
+
+  it('generates 32 random bytes as hex', () => {
+    const first = inboundValues('', '').INBOUND_HMAC_SECRET;
+
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(inboundValues('', '').INBOUND_HMAC_SECRET).not.toBe(first);
   });
 });

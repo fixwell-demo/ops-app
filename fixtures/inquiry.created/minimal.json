@@ -1,0 +1,15 @@
+{
+  "id": "5b1f0c3e-2a4d-4c8e-9a1b-000000000003",
+  "type": "inquiry.created",
+  "version": 1,
+  "occurred_at": "2026-12-24T09:30:00Z",
+  "source": "website",
+  "data": {
+    "inquiry_id": 103,
+    "name": "Sam Orley",
+    "email": "sam.orley@example.com",
+    "service": "cleaning",
+    "message": "Please send a price for a move-out clean.",
+    "consent": true
+  }
+}

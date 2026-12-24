@@ -25,6 +25,7 @@ test-results/
 *.tsbuildinfo
 
 # Supabase local
+supabase/functions/.env
 supabase/.branches/
 supabase/.temp/
 
