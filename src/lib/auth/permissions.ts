@@ -1,0 +1,43 @@
+import type { Role } from './session';
+
+export type Action =
+  | 'inquiry:read'
+  | 'inquiry:write'
+  | 'inquiry:delete'
+  | 'job:read'
+  | 'job:write'
+  | 'job:delete'
+  | 'job:progress';
+
+const OFFICE: readonly Action[] = [
+  'inquiry:read',
+  'inquiry:write',
+  'job:read',
+  'job:write',
+  'job:progress',
+];
+const EVERYTHING: readonly Action[] = [...OFFICE, 'inquiry:delete', 'job:delete'];
+
+// Mirrors the row-level security policies, which are what actually enforce it.
+const ALLOWED: Record<Role, readonly Action[]> = {
+  admin: EVERYTHING,
+  manager: EVERYTHING,
+  dispatcher: OFFICE,
+  technician: ['job:read', 'job:progress'],
+};
+
+export function can(role: Role, action: Action): boolean {
+  return ALLOWED[role].includes(action);
+}
+
+export const ROLE_LABELS: Record<Role, string> = {
+  admin: 'Admin',
+  manager: 'Manager',
+  dispatcher: 'Dispatcher',
+  technician: 'Technician',
+};
+
+/** Where a role lands after signing in. */
+export function roleHome(role: Role): '/jobs' | '/inquiries' {
+  return can(role, 'inquiry:read') ? '/inquiries' : '/jobs';
+}

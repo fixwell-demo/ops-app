@@ -129,6 +129,50 @@ describe('route protection', () => {
     });
   });
 
+  describe('when the session check hangs', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.mocked(updateSession).mockReturnValue(new Promise(() => {}));
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const after = async (path: string, ms: number) => {
+      const settled = vi.fn();
+      const pending = run(path);
+      void pending.then(settled);
+      await vi.advanceTimersByTimeAsync(ms);
+      return { pending, settled };
+    };
+
+    it('waits for 3 seconds, then redirects a protected path', async () => {
+      const { pending, settled } = await after('/jobs', 2999);
+      expect(settled).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect((await pending).status).toBe(307);
+    });
+
+    it('then serves a public path', async () => {
+      const { pending } = await after('/', 3000);
+
+      expect((await pending).status).toBe(200);
+    });
+  });
+
+  it('leaves no timer behind when the check answers in time', async () => {
+    vi.useFakeTimers();
+
+    await run('/jobs');
+
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  });
+
   it('still serves a public path with the policy when Supabase is not configured', async () => {
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', undefined);
 

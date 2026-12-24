@@ -17,13 +17,23 @@ function supabaseUrl(): string | undefined {
   }
 }
 
+// An unreachable auth server makes the refresh retry for far longer than a visitor waits.
+const SESSION_TIMEOUT_MS = 3000;
+
 async function checkSession(request: NextRequest, response: NextResponse) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('timed out')), SESSION_TIMEOUT_MS);
+  });
+
   try {
-    return await updateSession(request, response);
+    return await Promise.race([updateSession(request, response), timeout]);
   } catch (error) {
     // Fail closed: without a verified user, protected paths redirect.
     console.error('Session check failed:', error instanceof Error ? error.message : error);
     return { response, userId: null };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
