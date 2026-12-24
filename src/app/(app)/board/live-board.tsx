@@ -1,17 +1,17 @@
 'use client';
 
-import type { RealtimeChannel } from '@supabase/supabase-js';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useTransition, type ReactNode } from 'react';
 import {
-  createHighlights,
-  createRefreshScheduler,
-  createStatusHandler,
+  createLiveConnection,
+  type ChannelStatus,
   type LiveState,
-} from '@/lib/realtime/refresh-scheduler';
+} from '@/lib/realtime/connection';
+import { createHighlights, createRefreshScheduler } from '@/lib/realtime/refresh-scheduler';
 import { JOB_CHANGED_EVENT, parseJobChange } from '@/lib/realtime/topics';
 import { createClient } from '@/lib/supabase/client';
 import { ChangedJobsContext } from './board-card';
+import { boardRetry } from './retry';
 
 const STATUS: Record<LiveState, { text: string; dot: string }> = {
   connecting: { text: 'Connecting…', dot: 'bg-slate-400' },
@@ -30,44 +30,57 @@ export function LiveBoard({ topic, children }: { topic: string; children: ReactN
   const [messages, setMessages] = useState(0);
   const [changed, setChanged] = useState<ReadonlySet<string>>(new Set());
 
-  useEffect(() => {
-    const supabase = createClient();
-    const scheduler = createRefreshScheduler(() => router.refresh());
-    const highlights = createHighlights(setChanged);
-    const handleStatus = createStatusHandler({
-      onState: setState,
-      onLive: scheduler.schedule,
-    });
-    let channel: RealtimeChannel | undefined;
-    let disposed = false;
+  // Pending from the call of refresh() until what the server rendered is on the screen.
+  const [refreshing, startRefresh] = useTransition();
+  const highlightsRef = useRef<ReturnType<typeof createHighlights>>(null);
 
-    async function connect() {
-      // The client hands out the existing channel of a topic, and one that an earlier visit
-      // to the page is still leaving cannot be joined again.
+  useEffect(() => {
+    if (!refreshing) highlightsRef.current?.landed();
+  }, [refreshing]);
+
+  useEffect(() => {
+    // The board is on the screen, so the next failure to load it starts its retries over.
+    boardRetry.reset();
+
+    const supabase = createClient();
+    const highlights = createHighlights(setChanged);
+    highlightsRef.current = highlights;
+    const scheduler = createRefreshScheduler(() => {
+      highlights.requested();
+      startRefresh(() => router.refresh());
+    });
+
+    async function open(report: (status: ChannelStatus) => void) {
+      // The client hands out the existing channel of a topic, and one that is still being
+      // left cannot be joined again.
       const stale = supabase.getChannels().find((other) => other.topic === `realtime:${topic}`);
       if (stale) await supabase.removeChannel(stale);
       // Without an argument it takes the session's token, and keeps taking the current one.
       await supabase.realtime.setAuth();
-      if (disposed) return;
 
-      channel = supabase.channel(topic, { config: { private: true } });
+      const channel = supabase.channel(topic, { config: { private: true } });
       channel
         .on('broadcast', { event: JOB_CHANGED_EVENT }, ({ payload }) => {
           const change = parseJobChange(payload);
-          if (disposed || !change) return;
+          if (!change) return;
           setMessages((count) => count + 1);
           highlights.mark(change.jobId);
           scheduler.schedule();
         })
-        .subscribe((status) => {
-          if (!disposed) handleStatus(status);
-        });
+        .subscribe(report);
+      return () => void supabase.removeChannel(channel);
     }
 
-    connect().catch((error: unknown) => {
-      console.warn('Live updates failed:', error instanceof Error ? error.message : error);
-      if (!disposed) setState('unavailable');
+    const connection = createLiveConnection({
+      open: (report) =>
+        open(report).catch((error: unknown) => {
+          console.warn('Live updates failed:', error instanceof Error ? error.message : error);
+          throw error;
+        }),
+      onState: setState,
+      onLive: scheduler.schedule,
     });
+    connection.start();
 
     // A page brought back from the back/forward cache shows what it showed when it was left.
     const onPageShow = (event: PageTransitionEvent) => {
@@ -76,11 +89,10 @@ export function LiveBoard({ topic, children }: { topic: string; children: ReactN
     window.addEventListener('pageshow', onPageShow);
 
     return () => {
-      disposed = true;
       window.removeEventListener('pageshow', onPageShow);
+      connection.dispose();
       scheduler.dispose();
       highlights.dispose();
-      if (channel) void supabase.removeChannel(channel);
     };
   }, [topic, router]);
 

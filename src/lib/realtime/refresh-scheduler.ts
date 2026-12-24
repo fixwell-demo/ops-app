@@ -1,14 +1,12 @@
-// The timing and state rules of the live board, kept out of React so they can be tested.
-import type { REALTIME_SUBSCRIBE_STATES } from '@supabase/supabase-js';
-
-type Timer = ReturnType<typeof setTimeout>;
+// The timing rules of the live board, kept out of React so they can be tested.
+export type Timer = ReturnType<typeof setTimeout>;
 export type Timers = {
   set: (run: () => void, ms: number) => Timer;
   clear: (timer: Timer) => void;
 };
 
 // Wrapped: the browser's setTimeout refuses to be called as a method of another object.
-const browserTimers: Timers = {
+export const browserTimers: Timers = {
   set: (run, ms) => setTimeout(run, ms),
   clear: (timer) => clearTimeout(timer),
 };
@@ -38,71 +36,58 @@ export function createRefreshScheduler(
   };
 }
 
-/** Which jobs changed a moment ago. */
+type Mark = {
+  /** Whether the data showing the change is still to be asked for, on its way, or there. */
+  stage: 'waiting' | 'requested' | 'landed';
+  timer: Timer;
+};
+
+/**
+ * Which jobs changed a moment ago. The card shows the change only once a refresh has
+ * landed, so the time a job stays marked is counted from then.
+ */
 export function createHighlights(
   onChange: (ids: ReadonlySet<string>) => void,
   timers: Timers = browserTimers,
-  durationMs = 2000,
+  { durationMs = 2000, maxWaitMs = 10_000 } = {},
 ) {
-  const running = new Map<string, Timer>();
+  const marks = new Map<string, Mark>();
   let disposed = false;
-  const report = () => onChange(new Set(running.keys()));
+  const report = () => onChange(new Set(marks.keys()));
+
+  const clearAfter = (id: string, ms: number) =>
+    timers.set(() => {
+      marks.delete(id);
+      report();
+    }, ms);
 
   return {
     mark(id: string) {
       if (disposed) return;
-      const previous = running.get(id);
-      if (previous !== undefined) timers.clear(previous);
-      running.set(
-        id,
-        timers.set(() => {
-          running.delete(id);
-          report();
-        }, durationMs),
-      );
+      const previous = marks.get(id);
+      if (previous) timers.clear(previous.timer);
+      // The upper bound, for a refresh that never lands.
+      marks.set(id, { stage: 'waiting', timer: clearAfter(id, maxWaitMs) });
       report();
+    },
+    /** A refresh has been asked for: it will hold every change marked so far. */
+    requested() {
+      for (const mark of marks.values()) {
+        if (mark.stage === 'waiting') mark.stage = 'requested';
+      }
+    },
+    /** The refreshed data is on the screen. */
+    landed() {
+      for (const [id, mark] of marks) {
+        if (mark.stage !== 'requested') continue;
+        timers.clear(mark.timer);
+        marks.set(id, { stage: 'landed', timer: clearAfter(id, durationMs) });
+      }
     },
     dispose() {
       disposed = true;
-      running.forEach((timer) => timers.clear(timer));
-      running.clear();
+      for (const mark of marks.values()) timers.clear(mark.timer);
+      marks.clear();
     },
-  };
-}
-
-export type LiveState = 'connecting' | 'live' | 'reconnecting' | 'unavailable';
-
-/**
- * For the callback of `channel.subscribe()`. After an error or a timeout the library joins
- * again by itself and reports SUBSCRIBED again; after CLOSED it does not.
- */
-export function createStatusHandler({
-  onState,
-  onLive,
-}: {
-  onState: (state: LiveState) => void;
-  /**
-   * On every subscription, the first one too: what changed while the channel was not joined
-   * sent nothing here, so the data has to be read again.
-   */
-  onLive: () => void;
-}) {
-  let subscribedBefore = false;
-
-  return (status: `${REALTIME_SUBSCRIBE_STATES}`) => {
-    switch (status) {
-      case 'SUBSCRIBED':
-        onLive();
-        subscribedBefore = true;
-        onState('live');
-        break;
-      case 'CHANNEL_ERROR':
-      case 'TIMED_OUT':
-        onState(subscribedBefore ? 'reconnecting' : 'unavailable');
-        break;
-      case 'CLOSED':
-        onState('unavailable');
-        break;
-    }
   };
 }

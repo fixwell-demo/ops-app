@@ -1,13 +1,5 @@
-import { REALTIME_SUBSCRIBE_STATES } from '@supabase/supabase-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  createHighlights,
-  createRefreshScheduler,
-  createStatusHandler,
-  type LiveState,
-} from './refresh-scheduler';
-
-const { SUBSCRIBED, CHANNEL_ERROR, TIMED_OUT, CLOSED } = REALTIME_SUBSCRIBE_STATES;
+import { createHighlights, createRefreshScheduler } from './refresh-scheduler';
 
 // Handed in rather than patched globally, so the module has no hidden clock.
 const timers = {
@@ -59,26 +51,73 @@ describe('createHighlights', () => {
     return { highlights, current: () => seen.at(-1) };
   };
 
-  it('marks a job for 2 seconds', () => {
+  it('counts the 2 seconds from the landing of the refresh, not from the message', () => {
     const { highlights, current } = setup();
 
     highlights.mark('a');
     expect(current()).toEqual(['a']);
+    vi.advanceTimersByTime(500);
+    highlights.requested();
+    vi.advanceTimersByTime(2500);
+    expect(current()).toEqual(['a']);
+    highlights.landed();
     vi.advanceTimersByTime(1999);
     expect(current()).toEqual(['a']);
     vi.advanceTimersByTime(1);
     expect(current()).toEqual([]);
   });
 
-  it('times each job on its own and starts over when it changes again', () => {
+  it('drops the mark after 10 seconds when no refresh lands', () => {
     const { highlights, current } = setup();
 
     highlights.mark('a');
-    vi.advanceTimersByTime(1000);
+    highlights.requested();
+    vi.advanceTimersByTime(9999);
+    expect(current()).toEqual(['a']);
+    vi.advanceTimersByTime(1);
+    expect(current()).toEqual([]);
+  });
+
+  it('leaves a job waiting when the refresh that lands was asked for before its change', () => {
+    const { highlights, current } = setup();
+
+    highlights.mark('a');
+    highlights.requested();
     highlights.mark('b');
+    highlights.landed();
+    vi.advanceTimersByTime(3000);
+    expect(current()).toEqual(['b']);
+    highlights.requested();
+    highlights.landed();
+    vi.advanceTimersByTime(2000);
+    expect(current()).toEqual([]);
+  });
+
+  it('waits for the next refresh when a marked job changes again', () => {
+    const { highlights, current } = setup();
+
+    highlights.mark('a');
+    highlights.requested();
+    highlights.landed();
+    vi.advanceTimersByTime(1500);
     highlights.mark('a');
     vi.advanceTimersByTime(1500);
-    expect(current()).toEqual(['a', 'b']);
+    expect(current()).toEqual(['a']);
+    highlights.requested();
+    highlights.landed();
+    vi.advanceTimersByTime(2000);
+    expect(current()).toEqual([]);
+  });
+
+  it('does not restart the count on a later refresh of other data', () => {
+    const { highlights, current } = setup();
+
+    highlights.mark('a');
+    highlights.requested();
+    highlights.landed();
+    vi.advanceTimersByTime(1500);
+    highlights.requested();
+    highlights.landed();
     vi.advanceTimersByTime(500);
     expect(current()).toEqual([]);
   });
@@ -90,73 +129,9 @@ describe('createHighlights', () => {
     highlights.mark('a');
     highlights.dispose();
     highlights.mark('b');
-    vi.advanceTimersByTime(5000);
+    highlights.landed();
+    vi.advanceTimersByTime(60_000);
 
     expect(onChange).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('createStatusHandler', () => {
-  const setup = () => {
-    const states: LiveState[] = [];
-    const onLive = vi.fn();
-    const handle = createStatusHandler({
-      onState: (state) => states.push(state),
-      onLive,
-    });
-    return { handle, onLive, state: () => states.at(-1) };
-  };
-
-  it('refreshes once when first subscribed: a change may have come before the join', () => {
-    const { handle, state, onLive } = setup();
-
-    handle(SUBSCRIBED);
-
-    expect(state()).toBe('live');
-    expect(onLive).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([CHANNEL_ERROR, TIMED_OUT])('%s before the first subscription: unavailable', (status) => {
-    const { handle, state } = setup();
-
-    handle(status);
-
-    expect(state()).toBe('unavailable');
-  });
-
-  it.each([CHANNEL_ERROR, TIMED_OUT])(
-    '%s after it: reconnecting, then one refresh on the way back',
-    (status) => {
-      const { handle, state, onLive } = setup();
-
-      handle(SUBSCRIBED);
-      handle(status);
-      handle(status);
-      expect(state()).toBe('reconnecting');
-      expect(onLive).toHaveBeenCalledTimes(1);
-
-      handle(SUBSCRIBED);
-      expect(state()).toBe('live');
-      expect(onLive).toHaveBeenCalledTimes(2);
-    },
-  );
-
-  it('refreshes when the very first join only succeeds on a retry', () => {
-    const { handle, state, onLive } = setup();
-
-    handle(CHANNEL_ERROR);
-    handle(SUBSCRIBED);
-
-    expect(state()).toBe('live');
-    expect(onLive).toHaveBeenCalledTimes(1);
-  });
-
-  it('is unavailable when the channel is closed, since nothing rejoins it', () => {
-    const { handle, state } = setup();
-
-    handle(SUBSCRIBED);
-    handle(CLOSED);
-
-    expect(state()).toBe('unavailable');
   });
 });
