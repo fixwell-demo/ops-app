@@ -51,6 +51,38 @@ export type Database = {
                   Relationships: [
                     
                   ]
+                },"deposits": {
+                  Row: {
+                    "amount_minor": number,"company_id": string,"created_at": string,"currency": string,"fee_minor": number,"id": string,"job_id": string,"paid_at": string | null,"paid_out_at": string | null,"released_at": string | null,"released_by": string | null,"requested_by": string,"status": Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id": string | null,"stripe_payment_intent_id": string | null,"stripe_payout_id": string | null,"subcontractor_id": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_minor": number,"company_id": string,"created_at"?: string,"currency": string,"fee_minor": number,"id"?: string,"job_id": string,"paid_at"?: string | null,"paid_out_at"?: string | null,"released_at"?: string | null,"released_by"?: string | null,"requested_by": string,"status"?: Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id"?: string | null,"stripe_payment_intent_id"?: string | null,"stripe_payout_id"?: string | null,"subcontractor_id": string,"updated_at"?: string
+                  }
+                  Update: {
+                    "amount_minor"?: number,"company_id"?: string,"created_at"?: string,"currency"?: string,"fee_minor"?: number,"id"?: string,"job_id"?: string,"paid_at"?: string | null,"paid_out_at"?: string | null,"released_at"?: string | null,"released_by"?: string | null,"requested_by"?: string,"status"?: Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id"?: string | null,"stripe_payment_intent_id"?: string | null,"stripe_payout_id"?: string | null,"subcontractor_id"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "deposits_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "deposits_company_id_job_id_fkey"
+      columns: ["company_id","job_id"]
+isOneToOne: false
+      referencedRelation: "jobs"
+      referencedColumns: ["company_id","id"]
+    },{
+      foreignKeyName: "deposits_company_id_subcontractor_id_fkey"
+      columns: ["company_id","subcontractor_id"]
+isOneToOne: false
+      referencedRelation: "subcontractors"
+      referencedColumns: ["company_id","id"]
+    }
+                  ]
                 },"inbound_events": {
                   Row: {
                     "company_id": string,"id": string,"inquiry_id": string | null,"received_at": string,"source": string,"summary": NonNullable<Json>,"type": string
@@ -175,6 +207,26 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"outbound_events": {
+                  Row: {
+                    "attempts": number,"company_id": string,"created_at": string,"delivered_at": string | null,"id": string,"last_error": string | null,"payload": NonNullable<Json>,"status": string,"type": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "attempts"?: number,"company_id": string,"created_at"?: string,"delivered_at"?: string | null,"id"?: string,"last_error"?: string | null,"payload": NonNullable<Json>,"status"?: string,"type": string
+                  }
+                  Update: {
+                    "attempts"?: number,"company_id"?: string,"created_at"?: string,"delivered_at"?: string | null,"id"?: string,"last_error"?: string | null,"payload"?: NonNullable<Json>,"status"?: string,"type"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "outbound_events_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"outbox": {
                   Row: {
                     "body": string,"company_id": string,"created_at": string,"draft_id": string,"id": string,"status": string,"to_email": string
@@ -233,13 +285,53 @@ isOneToOne: false
       referencedColumns: ["company_id","id"]
     }
                   ]
+                },"stripe_events": {
+                  Row: {
+                    "account": string | null,"id": string,"outcome": string,"received_at": string,"type": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "account"?: string | null,"id": string,"outcome": string,"received_at"?: string,"type": string
+                  }
+                  Update: {
+                    "account"?: string | null,"id"?: string,"outcome"?: string,"received_at"?: string,"type"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"subcontractors": {
+                  Row: {
+                    "company_id": string,"created_at": string,"email": string | null,"id": string,"name": string,"service_type": Database["public"]['Enums']["service_type"],"stripe_account_id": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "company_id": string,"created_at"?: string,"email"?: string | null,"id"?: string,"name": string,"service_type": Database["public"]['Enums']["service_type"],"stripe_account_id"?: string | null
+                  }
+                  Update: {
+                    "company_id"?: string,"created_at"?: string,"email"?: string | null,"id"?: string,"name"?: string,"service_type"?: Database["public"]['Enums']["service_type"],"stripe_account_id"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "subcontractors_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    }
+                  ]
                 }
           }
           Views: {
             [_ in never]: never
           }
           Functions: {
-            "create_job_from_inquiry":
+            "apply_stripe_event":
+{ Args: { "p_account": string,"p_event_id": string,"p_object": Json,"p_type": string }; Returns: string
+                           },
+"attach_checkout_session":
+{ Args: { "p_deposit_id": string,"p_payment_intent_id"?: string,"p_session_id": string }; Returns: boolean
+                           },
+"create_job_from_inquiry":
 { Args: { "p_address": string,"p_inquiry_id": string,"p_scheduled_for"?: string,"p_title": string }; Returns: string
                            },
 "decide_reply_draft":
@@ -250,6 +342,9 @@ isOneToOne: false
               "at": string,"duration_ms": number,"input": string,"output": string,"result": string
             }[]
                            },
+"expire_deposit":
+{ Args: { "p_deposit_id": string }; Returns: boolean
+                           },
 "ingest_inquiry_event":
 { Args: { "p_company_slug": string,"p_duration_ms"?: number,"p_event_id": string,"p_inquiry": Json,"p_source": string,"p_summary": Json,"p_type": string }; Returns: {
               "duplicate": boolean,"inquiry_id": string
@@ -258,15 +353,24 @@ isOneToOne: false
 "job_file_orphans":
 { Args: Record<PropertyKey, never>; Returns: string[]
                            },
+"release_deposit":
+{ Args: { "p_deposit_id": string,"p_payout_id": string }; Returns: boolean
+                           },
+"request_deposit":
+{ Args: { "p_amount_minor": number,"p_currency": string,"p_job_id": string,"p_subcontractor_id": string }; Returns: string
+                           },
 "reset_demo":
 { Args: Record<PropertyKey, never>; Returns: Json
                            },
 "run_isolation_check":
 { Args: Record<PropertyKey, never>; Returns: Json
+                           },
+"set_subcontractor_account":
+{ Args: { "p_stripe_account_id": string,"p_subcontractor_id": string }; Returns: boolean
                            }
           }
           Enums: {
-            "draft_origin": "fixture"|"ai_desk","draft_status": "pending"|"approved"|"rejected","inquiry_source": "form"|"email"|"voice"|"phone","inquiry_status": "new"|"in_review"|"converted"|"closed","job_status": "scheduled"|"assigned"|"in_progress"|"done"|"cancelled","member_role": "admin"|"manager"|"dispatcher"|"technician","service_type": "plumbing"|"electrical"|"cleaning"|"appliance_repair"|"other"
+            "deposit_status": "pending"|"paid"|"released"|"paid_out"|"expired"|"failed","draft_origin": "fixture"|"ai_desk","draft_status": "pending"|"approved"|"rejected","inquiry_source": "form"|"email"|"voice"|"phone","inquiry_status": "new"|"in_review"|"converted"|"closed","job_status": "scheduled"|"assigned"|"in_progress"|"done"|"cancelled","member_role": "admin"|"manager"|"dispatcher"|"technician","service_type": "plumbing"|"electrical"|"cleaning"|"appliance_repair"|"other"
           }
           CompositeTypes: {
             [_ in never]: never
@@ -386,7 +490,7 @@ export const Constants = {
           }
         },"public": {
           Enums: {
-            "draft_origin": ["fixture", "ai_desk"],"draft_status": ["pending", "approved", "rejected"],"inquiry_source": ["form", "email", "voice", "phone"],"inquiry_status": ["new", "in_review", "converted", "closed"],"job_status": ["scheduled", "assigned", "in_progress", "done", "cancelled"],"member_role": ["admin", "manager", "dispatcher", "technician"],"service_type": ["plumbing", "electrical", "cleaning", "appliance_repair", "other"]
+            "deposit_status": ["pending", "paid", "released", "paid_out", "expired", "failed"],"draft_origin": ["fixture", "ai_desk"],"draft_status": ["pending", "approved", "rejected"],"inquiry_source": ["form", "email", "voice", "phone"],"inquiry_status": ["new", "in_review", "converted", "closed"],"job_status": ["scheduled", "assigned", "in_progress", "done", "cancelled"],"member_role": ["admin", "manager", "dispatcher", "technician"],"service_type": ["plumbing", "electrical", "cleaning", "appliance_repair", "other"]
           }
         }
 } as const

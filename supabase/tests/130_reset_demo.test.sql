@@ -38,7 +38,8 @@ declare
 begin
   foreach t in array array['public.companies', 'public.memberships', 'public.inquiries',
     'public.jobs', 'public.reply_drafts', 'public.outbox', 'public.inbound_events',
-    'public.job_files', 'private.isolation_checks', 'auth.users', 'auth.identities',
+    'public.job_files', 'public.subcontractors', 'public.deposits', 'public.stripe_events',
+    'public.outbound_events', 'private.isolation_checks', 'auth.users', 'auth.identities',
     'auth.sessions']
   loop
     return query execute format(
@@ -58,13 +59,15 @@ select is_empty(
      from pg_class c
      join pg_namespace n on n.oid = c.relnamespace
      where n.nspname in ('public', 'private') and c.relkind in ('r', 'p')
-       -- The companies themselves, and the run log, which a reset keeps.
-       and c.oid not in ('public.companies'::regclass, 'public.demo_runs'::regclass)
+       -- The companies themselves; the run log, which a reset keeps; and the record of the
+       -- Stripe events, which names no company and which the reset empties itself.
+       and c.oid not in ('public.companies'::regclass, 'public.demo_runs'::regclass,
+         'public.stripe_events'::regclass)
        and not exists (
          select 1 from pg_constraint k
          where k.conrelid = c.oid and k.contype = 'f' and k.confdeltype = 'c'
            and k.confrelid = 'public.companies'::regclass) $$,
-  'every table of the project, bar the run log, goes with its company');
+  'every table of the project, bar the run log and the Stripe events, goes with its company');
 
 -- The baseline: the seed on an emptied database.
 delete from public.companies;
@@ -75,10 +78,13 @@ create temp table seeded as select * from pg_temp.state();
 
 select results_eq(
   $$ select relation, total from seeded where relation like 'public.%' order by relation $$,
-  $$ values ('public.companies', 2::bigint), ('public.inbound_events', 0),
-       ('public.inquiries', 16), ('public.job_files', 0), ('public.jobs', 16),
-       ('public.memberships', 10), ('public.outbox', 2), ('public.reply_drafts', 12) $$,
-  'the seed is two companies with their people, inquiries, jobs, drafts and outbox');
+  $$ values ('public.companies', 2::bigint), ('public.deposits', 0),
+       ('public.inbound_events', 0), ('public.inquiries', 16), ('public.job_files', 0),
+       ('public.jobs', 16), ('public.memberships', 10), ('public.outbound_events', 0),
+       ('public.outbox', 2), ('public.reply_drafts', 12), ('public.stripe_events', 0),
+       ('public.subcontractors', 4) $$,
+  'the seed is two companies with their people, inquiries, jobs, drafts, outbox and '
+    || 'subcontractors, and no deposit');
 
 select throws_ok('select private.seed_demo()', '23505', null,
   'seeding a database that holds the demo data fails');
@@ -161,6 +167,23 @@ values (pg_temp.row_id(1, 5, 9), pg_temp.row_id(1, 0, 0), pg_temp.row_id(1, 2, 1
 select public.run_isolation_check();
 reset role;
 
+-- A deposit, from a connected account to a paid job.
+set local role service_role;
+select public.set_subcontractor_account('11111111-6666-4000-8000-000000000001',
+  'acct_fixtureSeeded');
+reset role;
+select pg_temp.claim(1, 2);
+set local role authenticated;
+select public.attach_checkout_session(
+  public.request_deposit(pg_temp.row_id(1, 2, 3), pg_temp.row_id(1, 6, 1), 15000, 'eur'),
+  'cs_test_fixtureSeeded');
+reset role;
+set local role service_role;
+select public.apply_stripe_event('evt_fixture_seeded', 'checkout.session.completed', null,
+  '{"id": "cs_test_fixtureSeeded", "payment_status": "paid", "amount_total": 15000,
+    "currency": "eur"}');
+reset role;
+
 -- A technician moves a job on.
 select pg_temp.claim(1, 4);
 set local role authenticated;
@@ -217,7 +240,9 @@ select set_eq(
      where s.digest <> b.digest $$,
   array['public.companies', 'public.memberships', 'public.inquiries', 'public.jobs',
     'public.reply_drafts', 'public.outbox', 'public.inbound_events', 'public.job_files',
-    'private.isolation_checks', 'auth.users', 'auth.identities', 'auth.sessions'],
+    'public.subcontractors', 'public.deposits', 'public.stripe_events',
+    'public.outbound_events', 'private.isolation_checks', 'auth.users', 'auth.identities',
+    'auth.sessions'],
   'the visitors changed every table that is compared');
 
 -- Stored files do not stand in the way: emptying the bucket is not the database's to do, and an
