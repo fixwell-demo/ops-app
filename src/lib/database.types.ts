@@ -389,7 +389,7 @@ isOneToOne: false
                            }
           }
           Enums: {
-            "deposit_status": "pending"|"paid"|"released"|"paid_out"|"expired"|"failed"|"refunded","draft_origin": "fixture"|"ai_desk","draft_status": "pending"|"approved"|"rejected","inquiry_source": "form"|"email"|"voice"|"phone","inquiry_status": "new"|"in_review"|"converted"|"closed","job_status": "scheduled"|"assigned"|"in_progress"|"done"|"cancelled","member_role": "admin"|"manager"|"dispatcher"|"technician","service_type": "plumbing"|"electrical"|"cleaning"|"appliance_repair"|"other"
+            "deposit_status": "pending"|"paid"|"released"|"paid_out"|"expired"|"failed"|"refunded"|"paid_late","draft_origin": "fixture"|"ai_desk","draft_status": "pending"|"approved"|"rejected","inquiry_source": "form"|"email"|"voice"|"phone","inquiry_status": "new"|"in_review"|"converted"|"closed","job_status": "scheduled"|"assigned"|"in_progress"|"done"|"cancelled","member_role": "admin"|"manager"|"dispatcher"|"technician","service_type": "plumbing"|"electrical"|"cleaning"|"appliance_repair"|"other"
           }
           CompositeTypes: {
             [_ in never]: never
@@ -509,7 +509,7 @@ export const Constants = {
           }
         },"public": {
           Enums: {
-            "deposit_status": ["pending", "paid", "released", "paid_out", "expired", "failed", "refunded"],"draft_origin": ["fixture", "ai_desk"],"draft_status": ["pending", "approved", "rejected"],"inquiry_source": ["form", "email", "voice", "phone"],"inquiry_status": ["new", "in_review", "converted", "closed"],"job_status": ["scheduled", "assigned", "in_progress", "done", "cancelled"],"member_role": ["admin", "manager", "dispatcher", "technician"],"service_type": ["plumbing", "electrical", "cleaning", "appliance_repair", "other"]
+            "deposit_status": ["pending", "paid", "released", "paid_out", "expired", "failed", "refunded", "paid_late"],"draft_origin": ["fixture", "ai_desk"],"draft_status": ["pending", "approved", "rejected"],"inquiry_source": ["form", "email", "voice", "phone"],"inquiry_status": ["new", "in_review", "converted", "closed"],"job_status": ["scheduled", "assigned", "in_progress", "done", "cancelled"],"member_role": ["admin", "manager", "dispatcher", "technician"],"service_type": ["plumbing", "electrical", "cleaning", "appliance_repair", "other"]
           }
         }
 } as const

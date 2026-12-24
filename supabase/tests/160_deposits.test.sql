@@ -1,9 +1,11 @@
 -- Deposits: who reads them, how the office requests, expires and releases one, how a verified
 -- Stripe event is bound to a deposit and what it does in every status, the deposit.paid event it
 -- emits, what can never change afterwards, the job that a deposit keeps, how the server leases
--- and finishes the outbound events, and the connected accounts that a reset keeps.
+-- and finishes the outbound events, and the connected accounts that a reset keeps. Also what
+-- becomes of a payment that arrives after its request was closed, and of a job whose deposit was
+-- refunded.
 begin;
-select plan(1112);
+select plan(1312);
 select tests.create_fixture();
 
 -- Only this test's runs, so that each one can be told. All of it is rolled back.
@@ -234,8 +236,8 @@ select ok(
   (select relrowsecurity from pg_class where oid = 'private.connected_accounts'::regclass),
   'with row-level security');
 select enum_has_labels('public'::name, 'deposit_status'::name,
-  array['pending', 'paid', 'released', 'paid_out', 'expired', 'failed', 'refunded'],
-  'a deposit has one of seven statuses');
+  array['pending', 'paid', 'released', 'paid_out', 'expired', 'failed', 'refunded', 'paid_late'],
+  'a deposit has one of eight statuses');
 select has_index('public'::name, t::name, i::name, 'table ' || t || ' has the index ' || i)
 from (values
   ('deposits', 'deposits_one_active_per_job_idx'),
@@ -511,8 +513,8 @@ delete from public.stripe_events;
 
 -- Per company: two deposits old enough to expire and two that are held.
 create temp table office as
-select co, pg_temp.make('pending', co, '1 hour') as old1,
-  pg_temp.make('pending', co, '1 hour') as old2,
+select co, pg_temp.make('pending', co, '2 days') as old1,
+  pg_temp.make('pending', co, '2 days') as old2,
   pg_temp.make('paid', co) as held1, pg_temp.make('paid', co) as held2
 from unnest(array['a', 'b']) co;
 
@@ -663,26 +665,38 @@ end $$;
 select is(pg_temp.fee_of(v.amount), v.fee, 'the fee of ' || v.amount || ' is ' || v.fee)
 from (values (509, 50), (999, 99), (50000, 5000)) v(amount, fee);
 
--- What frees the job again, and what does not. A returned payout leaves money held.
+-- What frees the job again, and what does not. A returned payout leaves money held; a refunded
+-- deposit and a late payment do not stand in the way. Made two days ago, so that only the
+-- requests below count towards the limit of the day.
 create temp table refill as
-select v.status, v.returned, v.expected, v.what, pg_temp.make(v.status) as n
+select v.status, v.returned, v.refunded, v.expected, v.what,
+  pg_temp.make(v.status, 'a', '2 days') as n
 from (values
-  ('expired', false, '^[0-9a-f-]{36}$', 'takes a new one'),
-  ('failed', false, '^[0-9a-f-]{36}$', 'takes a new one'),
-  ('paid_out', false, '^[0-9a-f-]{36}$', 'takes a new one'),
-  ('refunded', false, '^[0-9a-f-]{36}$', 'takes a new one'),
-  ('pending', false, '^23505 job already has an active deposit$', 'takes no other'),
-  ('paid', false, '^23505 job already has an active deposit$', 'takes no other'),
-  ('released', false, '^23505 job already has an active deposit$', 'takes no other'),
-  ('paid', true, '^23505 job already has an active deposit$', 'takes no other'),
-  ('released', true, '^23505 job already has an active deposit$', 'takes no other')
-) v(status, returned, expected, what);
+  ('expired', false, false, '^[0-9a-f-]{36}$', 'takes a new one'),
+  ('failed', false, false, '^[0-9a-f-]{36}$', 'takes a new one'),
+  ('paid_out', false, false, '^[0-9a-f-]{36}$', 'takes a new one'),
+  ('refunded', false, false, '^[0-9a-f-]{36}$', 'takes a new one'),
+  ('paid_late', false, false, '^[0-9a-f-]{36}$', 'takes a new one'),
+  ('refunded', false, true, '^[0-9a-f-]{36}$', 'takes a new one'),
+  ('pending', false, true, '^[0-9a-f-]{36}$', 'takes a new one'),
+  ('released', false, true, '^[0-9a-f-]{36}$', 'takes a new one'),
+  ('released', true, true, '^[0-9a-f-]{36}$', 'takes a new one'),
+  ('paid_out', false, true, '^[0-9a-f-]{36}$', 'takes a new one'),
+  ('pending', false, false, '^23505 job already has an active deposit$', 'takes no other'),
+  ('paid', false, false, '^23505 job already has an active deposit$', 'takes no other'),
+  ('released', false, false, '^23505 job already has an active deposit$', 'takes no other'),
+  ('paid', true, false, '^23505 job already has an active deposit$', 'takes no other'),
+  ('released', true, false, '^23505 job already has an active deposit$', 'takes no other')
+) v(status, returned, refunded, expected, what);
 update public.deposits set returned_at = now()
 where id in (select pg_temp.dep(n) from refill where returned);
+update public.deposits set refunded_at = now()
+where id in (select pg_temp.dep(n) from refill where refunded);
 select matches(
   pg_temp.call('a_manager', pg_temp.request(pg_temp.job_of(r.n))), r.expected,
   'after a deposit that is ' || r.status
     || case when r.returned then ' again after a returned payout' else '' end
+    || case when r.refunded then ' with a refund recorded' else '' end
     || ' the job ' || r.what)
 from refill r
 order by r.n;
@@ -727,21 +741,23 @@ delete from public.deposits;
 
 create temp table young as
 select v.what, pg_temp.make('pending', 'a', v.age) as n
-from (values ('just requested', interval '0'), ('32 minutes old', interval '32 minutes'),
-  ('35 minutes old to the second', interval '35 minutes')) v(what, age);
+from (values ('just requested', interval '0'),
+  ('35 minutes 1 second old', interval '35 minutes 1 second'),
+  ('24 hours old', interval '24 hours'),
+  ('24 hours 5 minutes old to the second', interval '24 hours 5 minutes')) v(what, age);
 select is(pg_temp.call('a_manager', pg_temp.expire(n)), 'false',
   'a pending deposit ' || what || ' cannot be expired') from young order by n;
 select is(pg_temp.status(n), 'pending', 'and stays pending: ' || what) from young order by n;
 
 create temp table old as
-select pg_temp.make('pending', 'a', '35 minutes 1 second') as n;
+select pg_temp.make('pending', 'a', '24 hours 5 minutes 1 second') as n;
 select is(pg_temp.call('a_manager', pg_temp.expire((select n from old))), 'true',
-  'one more than 35 minutes old can');
+  'one more than 24 hours and 5 minutes old can');
 select is(pg_temp.status((select n from old)), 'expired', 'and is then expired');
 select is(pg_temp.call('a_manager', pg_temp.expire((select n from old))), 'false', 'once');
-select is(pg_temp.call('a_manager', pg_temp.expire(pg_temp.make(s, 'a', '1 day'))), 'false',
+select is(pg_temp.call('a_manager', pg_temp.expire(pg_temp.make(s, 'a', '2 days'))), 'false',
   'a deposit that is ' || s || ' cannot be expired')
-from unnest(array['paid', 'released', 'paid_out', 'failed', 'refunded']) s;
+from unnest(array['paid', 'released', 'paid_out', 'failed', 'refunded', 'paid_late']) s;
 
 -- ---------------------------------------------------------------------------------------------
 -- release_deposit: the reservation
@@ -784,7 +800,7 @@ select is(pg_temp.release_while((select n from held), 'in_progress'), '23514 job
 
 select is(pg_temp.call('a_manager', pg_temp.release(pg_temp.make(s))), 'null',
   'a deposit that is ' || s || ' cannot be released')
-from unnest(array['pending', 'paid_out', 'expired', 'failed', 'refunded']) s;
+from unnest(array['pending', 'paid_out', 'expired', 'failed', 'refunded', 'paid_late']) s;
 create temp table recorded as select pg_temp.make('released') as n;
 update public.deposits set stripe_payout_id = 'po_fixtureRecorded'
 where id = pg_temp.dep((select n from recorded));
@@ -802,10 +818,11 @@ delete from public.stripe_events;
 -- Which statuses each event moves a deposit from, and where to; what it answers elsewhere.
 create temp table event_kind (event text primary key, type text, moves jsonb, outcome text);
 insert into event_kind values
-  ('completed and paid', 'checkout.session.completed', '{"pending": "paid"}', 'out_of_order'),
+  ('completed and paid', 'checkout.session.completed',
+   '{"pending": "paid", "expired": "paid_late", "failed": "paid_late"}', 'out_of_order'),
   ('completed, not yet paid', 'checkout.session.completed', '{}', 'ignored'),
   ('async_payment_succeeded', 'checkout.session.async_payment_succeeded',
-   '{"pending": "paid"}', 'out_of_order'),
+   '{"pending": "paid", "expired": "paid_late", "failed": "paid_late"}', 'out_of_order'),
   ('async_payment_failed', 'checkout.session.async_payment_failed', '{"pending": "failed"}',
    'out_of_order'),
   ('expired', 'checkout.session.expired', '{"pending": "expired"}', 'out_of_order'),
@@ -815,7 +832,8 @@ insert into event_kind values
   ('payout.canceled', 'payout.canceled', '{"released": "paid", "paid_out": "paid"}',
    'out_of_order'),
   ('full refund', 'charge.refunded',
-   '{"pending": "pending", "paid": "refunded", "released": "released", "paid_out": "paid_out"}',
+   '{"pending": "pending", "paid": "refunded", "released": "released", "paid_out": "paid_out",
+     "paid_late": "refunded"}',
    'out_of_order'),
   ('partial refund', 'charge.refunded', '{}', 'ignored'),
   ('unknown type', 'payout.created', '{}', 'ignored');
@@ -858,10 +876,10 @@ from unnest(enum_range(null::public.deposit_status)) s, event_kind k;
 
 select is(
   (select count(*)::int from public.outbound_events), 2,
-  'the two events that marked a deposit paid emitted one outbound event each, no other one did');
+  'the two events that marked a deposit paid emitted one outbound event each, no late one did');
 select results_eq(
   'select outcome, count(*)::int from public.stripe_events group by 1 order by 1',
-  $$ values ('applied', 13), ('ignored', 21), ('out_of_order', 43) $$,
+  $$ values ('applied', 18), ('ignored', 24), ('out_of_order', 46) $$,
   'every event is recorded with its outcome');
 
 -- ---------------------------------------------------------------------------------------------
@@ -1030,8 +1048,10 @@ delete from public.demo_runs;
 
 -- Deposit p is pending, r released; each has a twin of the same amount and account. b is of the
 -- other company.
+-- x has expired and f has failed: a late payment has to pass the same checks.
 create temp table bind as
 select pg_temp.make('pending') as p, pg_temp.make('pending') as p_twin,
+  pg_temp.make('expired') as x, pg_temp.make('failed') as f,
   pg_temp.make('released') as r, pg_temp.make('released') as r_twin,
   pg_temp.make('released', 'b') as b;
 create temp table bind_before as select pg_temp.written() as w;
@@ -1045,28 +1065,29 @@ select v.what, t.type, v.account, v.object, false, 'mismatch'
 from bind,
   unnest(array['checkout.session.completed', 'checkout.session.async_payment_succeeded'])
     t(type),
+  unnest(array[p, x, f]) subject(n),
   lateral (values
     ('the client reference of another deposit', null::text,
-     pg_temp.session(p, jsonb_build_object('client_reference_id', pg_temp.dep(p_twin)))),
+     pg_temp.session(subject.n, jsonb_build_object('client_reference_id', pg_temp.dep(p_twin)))),
     ('the metadata of another deposit', null,
-     pg_temp.session(p, jsonb_build_object('metadata',
+     pg_temp.session(subject.n, jsonb_build_object('metadata',
        jsonb_build_object('deposit_id', pg_temp.dep(p_twin))))),
-    ('no deposit id in the metadata', null, pg_temp.session(p, '{"metadata": {}}')),
-    ('no metadata', null, pg_temp.session(p) - 'metadata'),
-    ('an amount one short', null, pg_temp.session(p, '{"amount_total": 14999}')),
-    ('an amount one over', null, pg_temp.session(p, '{"amount_total": 15001}')),
-    ('the amount as text', null, pg_temp.session(p, '{"amount_total": "15000"}')),
-    ('no amount', null, pg_temp.session(p) - 'amount_total'),
-    ('another currency', null, pg_temp.session(p, '{"currency": "usd"}')),
-    ('no currency', null, pg_temp.session(p) - 'currency'),
-    ('no session id', null, pg_temp.session(p) - 'id'),
-    ('a session id of live mode', null, pg_temp.session(p, '{"id": "cs_live_abc"}')),
-    ('a session id of another kind', null, pg_temp.session(p, '{"id": "sess_abc"}'))
+    ('no deposit id in the metadata', null, pg_temp.session(subject.n, '{"metadata": {}}')),
+    ('no metadata', null, pg_temp.session(subject.n) - 'metadata'),
+    ('an amount one short', null, pg_temp.session(subject.n, '{"amount_total": 14999}')),
+    ('an amount one over', null, pg_temp.session(subject.n, '{"amount_total": 15001}')),
+    ('the amount as text', null, pg_temp.session(subject.n, '{"amount_total": "15000"}')),
+    ('no amount', null, pg_temp.session(subject.n) - 'amount_total'),
+    ('another currency', null, pg_temp.session(subject.n, '{"currency": "usd"}')),
+    ('no currency', null, pg_temp.session(subject.n) - 'currency'),
+    ('no session id', null, pg_temp.session(subject.n) - 'id'),
+    ('a session id of live mode', null, pg_temp.session(subject.n, '{"id": "cs_live_abc"}')),
+    ('a session id of another kind', null, pg_temp.session(subject.n, '{"id": "sess_abc"}'))
   ) v(what, account, object);
 -- A session inside a connected account is never ours, that of the subcontractor included.
 insert into near (what, type, account, object, livemode, expected)
-select v.what, t.type, v.account, pg_temp.session(p), false, 'mismatch'
-from bind,
+select v.what, t.type, v.account, pg_temp.session(subject.n), false, 'mismatch'
+from bind, unnest(array[p, x, f]) subject(n),
   unnest(array['checkout.session.completed', 'checkout.session.async_payment_succeeded',
     'checkout.session.expired', 'checkout.session.async_payment_failed']) t(type),
   (values ('the account of its subcontractor', 'acct_fixtureA'),
@@ -1174,6 +1195,11 @@ select v.what, k.type, case when k.type like 'payout.%' then 'acct_fixtureA' end
   v.livemode, 'mismatch'
 from bind, event_kind k,
   (values ('live mode', true), ('no mode', null::boolean)) v(what, livemode);
+insert into near (what, type, account, object, livemode, expected)
+select v.what, k.type, null, pg_temp.session(subject.n), v.livemode, 'mismatch'
+from bind, unnest(array[x, f]) subject(n), event_kind k,
+  (values ('live mode', true), ('no mode', null::boolean)) v(what, livemode)
+where k.event in ('completed and paid', 'async_payment_succeeded');
 
 update public.deposits set status = 'paid' where id = pg_temp.dep((select p_twin from bind));
 update bind_before set w = pg_temp.written();
@@ -1199,6 +1225,12 @@ select is_empty(
 -- The same events apply when nothing is off.
 select is(pg_temp.apply(pg_temp.new_event(), 'checkout.session.completed', null,
     pg_temp.session((select p from bind))), 'applied', 'the exact session pays the deposit');
+select is(pg_temp.apply(pg_temp.new_event(), 'checkout.session.completed', null,
+    pg_temp.session((select x from bind))), 'applied', 'and so is the expired one paid, late');
+select is(pg_temp.apply(pg_temp.new_event(), 'checkout.session.async_payment_succeeded', null,
+    pg_temp.session((select f from bind))), 'applied', 'and the failed one');
+select is(pg_temp.status(n), 'paid_late', 'which are then paid late')
+from bind, unnest(array[x, f]) n;
 select is(pg_temp.payout_event('payout.paid', (select r from bind)), 'applied',
   'the exact payout pays the released one out');
 select is(pg_temp.apply(pg_temp.new_event(), 'charge.refunded', null,
@@ -1307,7 +1339,8 @@ insert into refunded_in values
   ('paid_out', 'applied', 'paid_out', true),
   ('expired', 'out_of_order', 'expired', false),
   ('failed', 'out_of_order', 'failed', false),
-  ('refunded', 'out_of_order', 'refunded', false);
+  ('refunded', 'out_of_order', 'refunded', false),
+  ('paid_late', 'applied', 'refunded', true);
 
 -- What can happen next. Where a status has no row here, a release answers null, an event is out
 -- of order and the status stays.
@@ -1321,6 +1354,11 @@ create temp table moves (status text, step text, answer text, leaves text);
 insert into moves values
   ('pending', 'the paid event', 'applied', 'refunded'),
   ('pending', 'the delayed paid event', 'applied', 'refunded'),
+  -- The refund came before the payment of a closed request: nothing is left to refund.
+  ('expired', 'the paid event', 'applied', 'refunded'),
+  ('expired', 'the delayed paid event', 'applied', 'refunded'),
+  ('failed', 'the paid event', 'applied', 'refunded'),
+  ('failed', 'the delayed paid event', 'applied', 'refunded'),
   ('released', 'payout.paid', 'applied', 'paid_out'),
   ('released', 'payout.failed', 'applied', 'refunded'),
   ('released', 'payout.canceled', 'applied', 'refunded'),
@@ -1484,13 +1522,159 @@ select is(pg_temp.apply(pg_temp.new_event(), 'checkout.session.completed', null,
 select is(pg_temp.status(n), 'paid', what || ': and the deposit is paid')
 from unaffected order by n;
 
--- A released deposit keeps its status after a refund, and so still holds its job.
-create temp table holding as select pg_temp.make('released') as n;
+-- A released deposit keeps its status after a refund, but no longer holds its job: it can never
+-- be paid out, and no payout event may ever come.
+delete from public.deposits;
+create temp table freed as select pg_temp.make('paid') as n;
+select is(pg_temp.call('a_manager', pg_temp.release((select n from freed))), '1',
+  'a payout is reserved and never made');
 select is(pg_temp.apply(pg_temp.new_event(), 'charge.refunded', null,
-    pg_temp.charge((select n from holding))), 'applied', 'a released deposit is refunded');
-select is(pg_temp.call('a_manager', pg_temp.request(pg_temp.job_of((select n from holding)))),
-  '23505 job already has an active deposit',
-  'its job takes no new deposit until a payout event ends it');
+    pg_temp.charge((select n from freed))), 'applied', 'and the payment refunded');
+create temp table second_try as
+select pg_temp.call('a_manager', pg_temp.request(pg_temp.job_of((select n from freed)))) as id;
+select matches((select id from second_try), '^[0-9a-f-]{36}$',
+  'its job accepts a new request');
+select is(pg_temp.status((select n from freed)), 'released', 'the old one stays as it was');
+select is(pg_temp.call('a_manager', pg_temp.release((select n from freed))), 'null',
+  'and can still not be released');
+select is(pg_temp.request_and_close(18), 18, 'the daily limit counts both of them');
+select is(pg_temp.call('a_manager', pg_temp.request(tests.job('a_open'))),
+  'P0003 daily deposit limit reached', 'so 18 more requests are all that the day has');
+-- The new one goes all the way while the old one is still marked released.
+select is(pg_temp.apply(pg_temp.new_event(), 'checkout.session.completed', null,
+    pg_temp.session(0, jsonb_build_object('id', 'cs_test_fixtureSecond',
+      'payment_intent', 'pi_fixtureSecond', 'client_reference_id', id,
+      'metadata', jsonb_build_object('deposit_id', id)))), 'applied', 'the new one is paid')
+from second_try;
+select is(pg_temp.call('a_manager',
+    format('select public.release_deposit(%L)', id)), '1', 'and released')
+from second_try;
+
+-- ---------------------------------------------------------------------------------------------
+-- A payment that arrives after its request was closed is recorded, never dropped
+-- ---------------------------------------------------------------------------------------------
+
+delete from public.deposits;
+delete from public.outbound_events;
+delete from public.stripe_events;
+delete from public.demo_runs;
+
+-- Deposits as request_deposit leaves them, each closed in one of the three ways; a day old, so
+-- that expire_deposit may close them and they stay out of the limit of the day.
+create temp table late as
+select v.closed, w.paid, pg_temp.make('pending', 'a', '25 hours') as n
+from (values ('by the expiry event'), ('by a failed payment'), ('by expire_deposit')) v(closed),
+  (values ('checkout.session.completed'),
+    ('checkout.session.async_payment_succeeded')) w(paid);
+update public.deposits set stripe_checkout_session_id = null, stripe_payment_intent_id = null
+where id in (select pg_temp.dep(n) from late);
+
+create function pg_temp.close(n bigint, how text) returns text language sql as $$
+  select case how
+    when 'by expire_deposit' then pg_temp.call('a_manager', pg_temp.expire(n))
+    else pg_temp.apply(pg_temp.new_event(),
+      case how when 'by the expiry event' then 'checkout.session.expired'
+        else 'checkout.session.async_payment_failed' end,
+      null, pg_temp.session(n, '{"payment_status": "unpaid"}') - 'payment_intent')
+  end
+$$;
+
+select is(pg_temp.close(n, closed), case closed when 'by expire_deposit' then 'true'
+    else 'applied' end, 'a request is closed ' || closed)
+from late order by n;
+delete from public.demo_runs;
+
+select is(pg_temp.apply('evt_fixture_late' || n, paid, null, pg_temp.session(n)), 'applied',
+  'closed ' || closed || ', ' || paid || ' is still recorded')
+from late order by n;
+select results_eq(
+  format($$ select status::text, paid_at = now(), refunded_at, stripe_checkout_session_id,
+       stripe_payment_intent_id
+     from public.deposits where id = %L $$, pg_temp.dep(n)),
+  format($$ values ('paid_late', true, null::timestamptz, %L, %L) $$, 'cs_test_fixture' || n,
+    'pi_fixture' || n),
+  'closed ' || closed || ', after ' || paid || ' it is paid late, with the ids of the payment')
+from late order by n;
+select is((select count(*)::int from public.outbound_events), 0,
+  'no late payment is announced as a deposit that was paid');
+select is(
+  (select count(*)::int from public.demo_runs
+   where skill = 'stripe-connect-payouts' and result = 'ok'
+     and output = 'payment arrived after the request was closed; refund due'),
+  6, 'each says in the log that a refund is due');
+
+create temp table late_before as select pg_temp.written() as w;
+select is(pg_temp.apply('evt_fixture_late' || n, paid, null, pg_temp.session(n)), 'duplicate',
+  'the same late payment again is a duplicate') from late order by n;
+select is(pg_temp.apply(pg_temp.new_event(), paid, null, pg_temp.session(n)), 'out_of_order',
+  'and under a new id is out of order') from late order by n;
+select is(pg_temp.call('a_manager', pg_temp.release(n)), 'null',
+  'closed ' || closed || ', a late payment is never released')
+from late order by n;
+select is(pg_temp.written(), (select w from late_before), 'none of that wrote anything');
+
+-- The job may have a new request by the time the old payment arrives.
+create temp table replaced as
+select pg_temp.make('expired', 'a', '2 days') as n;
+create temp table replacement as
+select pg_temp.call('a_manager', pg_temp.request(pg_temp.job_of((select n from replaced))))
+  as id;
+select is(pg_temp.apply(pg_temp.new_event(), 'checkout.session.completed', null,
+    pg_temp.session((select n from replaced))), 'applied',
+  'a late payment applies next to a newer request of its job');
+select results_eq(
+  $$ select id::text, status::text from public.deposits
+     where job_id = pg_temp.job_of((select n from replaced)) order by 2 $$,
+  $$ select id, 'pending' from replacement
+     union all select pg_temp.dep(n)::text, 'paid_late' from replaced order by 2 $$,
+  'which is left waiting for its own payment');
+
+-- The refund of a late payment.
+delete from public.demo_runs;
+select is(pg_temp.apply(pg_temp.new_event(), 'charge.refunded', null,
+    pg_temp.charge(n, '{"amount_refunded": 100, "refunded": false}')), 'ignored',
+  'closed ' || closed || ', a partial refund of a late payment is ignored')
+from late order by n;
+select is(pg_temp.apply(pg_temp.new_event(), 'charge.refunded', null, pg_temp.charge(n)),
+  'applied', 'closed ' || closed || ', the full refund applies')
+from late order by n;
+select is(
+  format('%s %s', pg_temp.status(n), (pg_temp.row_of(n) ->> 'refunded_at') is not null),
+  'refunded t', 'closed ' || closed || ', and it is refunded')
+from late order by n;
+select is(pg_temp.call('a_manager', pg_temp.release(n)), 'null', 'still never released')
+from late order by n;
+select is(
+  (select count(*)::int from public.demo_runs
+   where skill = 'stripe-connect-payouts' and output = 'deposit refunded; nothing to pay out'),
+  6, 'each refund is in the log');
+
+-- A refund that overtook the late payment, of a request that was closed with the refund already
+-- on it or only remembered: it ends refunded, not due for one.
+create temp table refunded_closed as
+select v.how, pg_temp.make('pending', 'a', '25 hours') as n
+from (values ('with a stamp before the expiry'), ('with a stamp after the expiry'),
+  ('without a stamp after the expiry')) v(how);
+update public.deposits set stripe_checkout_session_id = null, stripe_payment_intent_id = null
+where id in (select pg_temp.dep(n) from refunded_closed);
+select is(pg_temp.apply(pg_temp.new_event(), 'charge.refunded', null,
+    pg_temp.stamped_charge(n)), 'applied', 'a refund ' || how)
+from refunded_closed where how = 'with a stamp before the expiry';
+select is(pg_temp.close(n, 'by expire_deposit'), 'true', 'the request is closed, ' || how)
+from refunded_closed order by n;
+select is(pg_temp.apply(pg_temp.new_event(), 'charge.refunded', null,
+    case when how like 'with a %' then pg_temp.stamped_charge(n) else pg_temp.charge(n) end),
+  'ignored', 'a refund ' || how || ' finds no payment')
+from refunded_closed where how like '% after the expiry' order by n;
+select is(pg_temp.apply(pg_temp.new_event(), 'checkout.session.completed', null,
+    pg_temp.session(n)), 'applied', how || ', the payment then applies')
+from refunded_closed order by n;
+select is(
+  format('%s %s %s', pg_temp.status(n), (pg_temp.row_of(n) ->> 'paid_at') is not null,
+    (pg_temp.row_of(n) ->> 'refunded_at') is not null),
+  'refunded t t', how || ', it is refunded')
+from refunded_closed order by n;
+select is((select count(*)::int from public.outbound_events), 0, 'and nothing was announced');
 
 -- ---------------------------------------------------------------------------------------------
 -- The run log: stripe-connect-payouts
@@ -1521,7 +1705,9 @@ select v.* from logged l, lateral (values
    pg_temp.charge(l.refunds, '{"amount_refunded": 100, "refunded": false}'), 'ignored'),
   (10, 'charge.refunded', null, pg_temp.charge(l.refunds), 'applied'),
   (11, 'charge.refunded', null, pg_temp.charge(l.refunded_late), 'applied'),
-  (12, 'payout.failed', 'acct_fixtureA', pg_temp.payout(l.refunded_late), 'applied')
+  (12, 'payout.failed', 'acct_fixtureA', pg_temp.payout(l.refunded_late), 'applied'),
+  (13, 'checkout.session.completed', null, pg_temp.session(l.expires), 'applied'),
+  (14, 'charge.refunded', null, pg_temp.charge(l.expires), 'applied')
 ) v(step, type, account, object, expected);
 
 select is(pg_temp.apply('evt_fixture_story' || step, type, account, object), expected,
@@ -1551,6 +1737,9 @@ select results_eq(
     ('charge.refunded, 150.00 EUR', 'deposit refunded; nothing to pay out', 'ok'),
     ('charge.refunded, 150.00 EUR', 'refund recorded after release; no further payout', 'ok'),
     ('payout.failed, 135.00 EUR', 'deposit refunded; nothing to pay out', 'ok'),
+    ('checkout.session.completed, 150.00 EUR',
+     'payment arrived after the request was closed; refund due', 'ok'),
+    ('charge.refunded, 150.00 EUR', 'deposit refunded; nothing to pay out', 'ok'),
     ('payout.paid, 135.00 EUR', 'payout sent to the subcontractor', 'ok'),
     ('payout.failed, 135.00 EUR', 'payout returned; deposit held again', 'ok') $$,
   'applied, refused and late events are one run each, with type and amount only');
@@ -1766,7 +1955,7 @@ from kept;
 select is(pg_temp.call('a_dispatcher', pg_temp.delete_job(job)), 'null',
   'a dispatcher deletes none, as before')
 from kept where status = 'paid';
-select is((select count(*)::int from public.deposits), 7, 'every deposit is still there');
+select is((select count(*)::int from public.deposits), 8, 'every deposit is still there');
 
 insert into public.jobs (id, company_id, title, service_type, address)
 values ('ffffffff-2222-4000-8000-000000000009', tests.company('a'), 'No deposit', 'other',
