@@ -21,6 +21,7 @@
     "stack:stop": "supabase stop",
     "env:local": "node scripts/write-env-local.mjs",
     "send:inquiry": "node scripts/send-inquiry.mjs",
+    "send:stripe-event": "node scripts/send-stripe-event.mjs",
     "stripe:mock:start": "docker run --detach --rm --name fixwell-ops-app-stripe-mock --publish 127.0.0.1:12111:12111 stripe/stripe-mock:v0.208.0",
     "stripe:mock:stop": "docker stop fixwell-ops-app-stripe-mock",
     "stripe:setup": "node --env-file-if-exists=.env.local scripts/stripe-setup.mjs",

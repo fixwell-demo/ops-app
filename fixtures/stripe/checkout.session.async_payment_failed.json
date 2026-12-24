@@ -1,0 +1,30 @@
+{
+  "id": null,
+  "object": "event",
+  "api_version": "2026-12-16.endive",
+  "created": null,
+  "type": "checkout.session.async_payment_failed",
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": {
+    "id": null,
+    "idempotency_key": null
+  },
+  "data": {
+    "object": {
+      "id": null,
+      "object": "checkout.session",
+      "mode": "payment",
+      "status": "complete",
+      "payment_status": "unpaid",
+      "amount_subtotal": null,
+      "amount_total": null,
+      "currency": null,
+      "client_reference_id": null,
+      "metadata": {},
+      "payment_intent": null,
+      "allowed_payment_method_types": ["card"],
+      "livemode": false
+    }
+  }
+}
