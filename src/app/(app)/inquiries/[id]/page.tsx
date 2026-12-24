@@ -13,6 +13,7 @@ import { INQUIRY_SOURCE_LABELS, SERVICE_TYPE_LABELS } from '@/lib/labels';
 import { createClient } from '@/lib/supabase/server';
 import { deleteInquiry } from '../actions';
 import { CreateJobForm } from '../create-job-form';
+import { canBecomeJob, showsJobs } from '../rules';
 import { inquiryIdSchema } from '../schemas';
 import { StatusForm } from '../status-form';
 
@@ -64,7 +65,7 @@ export default async function InquiryPage({ params }: { params: Promise<{ id: st
             <StatusForm id={row.id} status={row.status} version={row.updated_at} />
           </Card>
         )}
-        {jobs.data.length > 0 && (
+        {showsJobs(row.status) && jobs.data.length > 0 && (
           <Card>
             <h2 className="text-lg font-semibold">Jobs from this inquiry</h2>
             <ul className="mt-2 divide-y divide-slate-200">
@@ -82,7 +83,7 @@ export default async function InquiryPage({ params }: { params: Promise<{ id: st
             </ul>
           </Card>
         )}
-        {can(role, 'job:write') && (
+        {can(role, 'job:write') && canBecomeJob(row.status) && (
           <Card>
             <h2 className="text-lg font-semibold">Create job</h2>
             <CreateJobForm

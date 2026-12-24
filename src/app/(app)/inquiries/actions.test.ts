@@ -181,48 +181,77 @@ describe('updateInquiryStatus on a stale page', () => {
 });
 
 describe('createJobFromInquiry', () => {
-  it('answers Not found for an inquiry the company does not have', async () => {
-    expect(await createJobFromInquiry(null, formData(job))).toEqual(NOT_FOUND);
-    expect(supabase.writes()).toEqual([]);
+  const convert = () => createJobFromInquiry(null, formData(job));
+  const seen = () => supabase.respond('inquiries.select', { data: { id: ID } });
+  const answer = (result: Parameters<typeof supabase.respondRpc>[1]) =>
+    supabase.respondRpc('create_job_from_inquiry', result);
+  const refusal = (message: string) => answer({ error: { code: '23514', message } });
+
+  it('answers Not found for an inquiry the company does not have, without converting', async () => {
+    expect(await convert()).toEqual(NOT_FOUND);
+    expect(supabase.queries[0]?.filters).toEqual({ id: ID, company_id: COMPANY_ID });
+    expect(supabase.calls).toEqual([]);
   });
 
-  it('creates the linked job, converts the inquiry and opens the job', async () => {
-    supabase.respond('inquiries.select', { data: { id: ID, service_type: 'electrical' } });
-    supabase.respond('jobs.insert', { data: { id: JOB_ID } });
-    supabase.respond('inquiries.update', { data: [{ id: ID }] });
+  it('creates the job through the database function and opens it', async () => {
+    seen();
+    answer({ data: JOB_ID });
 
-    await expect(createJobFromInquiry(null, formData(job))).rejects.toThrow(
-      `redirect:/jobs/${JOB_ID}`,
-    );
-    expect(supabase.writes()).toEqual([
-      expect.objectContaining({
-        table: 'jobs',
-        values: {
-          company_id: COMPANY_ID,
-          inquiry_id: ID,
-          service_type: 'electrical',
-          title: 'Fix the sink',
-          address: '1 Quay, Northbay',
-        },
-      }),
-      expect.objectContaining({
-        table: 'inquiries',
-        values: { status: 'converted' },
-        filters: { id: ID, company_id: COMPANY_ID },
-      }),
+    await expect(convert()).rejects.toThrow(`redirect:/jobs/${JOB_ID}`);
+    expect(supabase.calls).toEqual([
+      {
+        name: 'create_job_from_inquiry',
+        // No schedule: the argument is left out, so that the default of the function applies.
+        args: { p_inquiry_id: ID, p_title: 'Fix the sink', p_address: '1 Quay, Northbay' },
+      },
     ]);
+    expect(supabase.writes()).toEqual([]);
+    expect(revalidatePath).toHaveBeenCalledWith(`/inquiries/${ID}`);
     expect(revalidatePath).toHaveBeenCalledWith('/jobs');
   });
 
-  it('still opens the job when only the status change fails', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    supabase.respond('inquiries.select', { data: { id: ID, service_type: 'electrical' } });
-    supabase.respond('jobs.insert', { data: { id: JOB_ID } });
-    supabase.respond('inquiries.update', { data: [] });
+  it('answers Not found when the function does not find the inquiry', async () => {
+    seen();
+    answer({ data: null });
 
-    // Answering with an error would invite a second job for the same inquiry.
-    await expect(createJobFromInquiry(null, formData(job))).rejects.toThrow(
-      `redirect:/jobs/${JOB_ID}`,
-    );
+    expect(await convert()).toEqual(NOT_FOUND);
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it('says so when the inquiry is already converted or closed', async () => {
+    seen();
+    refusal('inquiry is already converted or closed');
+
+    expect(await convert()).toEqual({
+      ok: false,
+      error: 'This inquiry is already converted or closed.',
+    });
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['title', 'jobs_title_check'],
+    ['address', 'jobs_address_check'],
+  ])('puts a refused %s on its field', async (field, constraint) => {
+    seen();
+    refusal(`new row for relation "jobs" violates check constraint "${constraint}"`);
+
+    expect(await convert()).toMatchObject({
+      ok: false,
+      error: 'Check the highlighted fields.',
+      fieldErrors: { [field]: [expect.any(String)] },
+    });
+  });
+
+  it.each([
+    { code: '23514', message: 'another check' },
+    { code: '42501', message: 'new row violates row-level security policy' },
+  ])('answers in general terms for %o', async (error) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    seen();
+    answer({ error });
+
+    expect(await convert()).toEqual(FAILED);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(error.message);
   });
 });

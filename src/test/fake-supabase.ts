@@ -19,6 +19,7 @@ export type Query = {
  */
 export function fakeSupabase(role: Role | null) {
   const queries: Query[] = [];
+  const calls: { name: string; args: unknown }[] = [];
   const results = new Map<string, Result>();
   const queued = new Map<string, Result[]>();
 
@@ -76,11 +77,18 @@ export function fakeSupabase(role: Role | null) {
       }),
     },
     from: vi.fn(from),
+    rpc: vi.fn(async (name: string, args: unknown): Promise<Result> => {
+      calls.push({ name, args });
+      return results.get(`rpc.${name}`) ?? { data: null, error: null };
+    }),
   };
 
   return {
     client: client as unknown as Awaited<ReturnType<typeof createClient>>,
     queries,
+    calls,
+    respondRpc: (name: string, result: Partial<Result>) =>
+      results.set(`rpc.${name}`, { data: null, error: null, ...result }),
     writes: () => queries.filter((query) => query.operation !== 'select'),
     respond: (key: `${string}.${Operation}`, result: Partial<Result>) =>
       results.set(key, { data: null, error: null, ...result }),

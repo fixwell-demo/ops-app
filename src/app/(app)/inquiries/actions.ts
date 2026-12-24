@@ -6,6 +6,7 @@ import type { ActionResult } from '@/lib/action-result';
 import {
   authorize,
   failed,
+  invalid,
   NOT_ALLOWED,
   NOT_FOUND,
   nothingUpdated,
@@ -18,6 +19,26 @@ import {
   deleteInquirySchema,
   updateStatusSchema,
 } from './schemas';
+
+const NOT_CONVERTIBLE: ActionResult = {
+  ok: false,
+  error: 'This inquiry is already converted or closed.',
+};
+
+/**
+ * `create_job_from_inquiry` reports its status rule and the length checks of the jobs table
+ * with the same code; only the message tells them apart.
+ */
+function refusedJob(message: string): ActionResult | null {
+  if (message === 'inquiry is already converted or closed') return NOT_CONVERTIBLE;
+  if (message.includes('"jobs_title_check"')) {
+    return invalid({ title: ['Use at most 200 characters.'] });
+  }
+  if (message.includes('"jobs_address_check"')) {
+    return invalid({ address: ['Use at most 500 characters.'] });
+  }
+  return null;
+}
 
 function revalidateInquiry(id: string): void {
   revalidatePath('/inquiries');
@@ -119,40 +140,31 @@ export async function createJobFromInquiry(
 
   const { inquiryId, title, address } = input.data;
   const supabase = await createClient();
+  // Row-level security decides what the function may touch; this holds it to the company of
+  // the session as well.
   const inquiry = await supabase
     .from('inquiries')
-    .select('id, service_type')
+    .select('id')
     .eq('id', inquiryId)
     .eq('company_id', session.companyId)
     .maybeSingle();
   if (inquiry.error) return failed('Reading an inquiry', inquiry.error);
   if (!inquiry.data) return NOT_FOUND;
 
-  const job = await supabase
-    .from('jobs')
-    .insert({
-      company_id: session.companyId,
-      inquiry_id: inquiryId,
-      service_type: inquiry.data.service_type,
-      title,
-      address,
-    })
-    .select('id')
-    .single();
-  if (job.error || !job.data) return failed('Creating a job', job.error);
-
-  const converted = await supabase
-    .from('inquiries')
-    .update({ status: 'converted' })
-    .eq('id', inquiryId)
-    .eq('company_id', session.companyId)
-    .select('id');
-  // The job exists by now, so an error answer would only invite a second one.
-  if (converted.error || !converted.data?.length) {
-    failed('Marking an inquiry as converted', converted.error);
+  const { data, error } = await supabase.rpc('create_job_from_inquiry', {
+    p_inquiry_id: inquiryId,
+    p_title: title,
+    p_address: address,
+  });
+  if (error) {
+    const refused = error.code === '23514' ? refusedJob(error.message) : null;
+    return refused ?? failed('Creating a job', error);
   }
+  // The generated type says string; the function returns null for an inquiry it cannot see.
+  const jobId = data as string | null;
+  if (jobId === null) return NOT_FOUND;
 
   revalidateInquiry(inquiryId);
   revalidatePath('/jobs');
-  redirect(`/jobs/${job.data.id}`);
+  redirect(`/jobs/${jobId}`);
 }

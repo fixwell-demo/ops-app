@@ -38,6 +38,8 @@ test('an inquiry becomes a job, is carried out and is removed', async ({ page })
   await page.getByRole('link', { name: 'View the source inquiry' }).click();
   await expect(page).toHaveURL(inquiryPath);
   await expect(headerBadge(page, 'Converted')).toBeVisible();
+  // Once is enough: the inquiry links to its job and offers no second one.
+  await expect(page.getByRole('button', { name: 'Create job' })).toHaveCount(0);
   await page.getByRole('link', { name: title }).click();
   await expect(page).toHaveURL(jobPath);
 
