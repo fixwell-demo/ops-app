@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { API_VERSION, createStripe } from './client';
 
 const key = (kind: 'sk' | 'rk', mode: 'test' | 'live') => [kind, mode, 'notarealkey'].join('_');
-const base = { currency: 'eur', appUrl: 'http://localhost:3100' };
+const base = { appUrl: 'http://localhost:3100' };
 const mock = { host: '127.0.0.1', port: 12111, protocol: 'http' as const };
 
 describe('createStripe', () => {

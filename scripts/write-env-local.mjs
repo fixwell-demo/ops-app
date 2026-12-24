@@ -122,7 +122,6 @@ export function stripeValues(
   return {
     local: {
       ...(ownKey ? {} : mock),
-      STRIPE_CURRENCY: local.STRIPE_CURRENCY || 'eur',
       APP_URL: local.APP_URL || 'http://localhost:3100',
       STRIPE_WEBHOOK_SECRET: webhookSecret,
     },

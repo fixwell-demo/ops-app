@@ -6,8 +6,12 @@ export const MIN_AMOUNT_MINOR = 500;
 export const MAX_AMOUNT_MINOR = 50_000;
 export const FEE_PERCENT = 10;
 
-// Stripe takes 30 minutes to 24 hours. One minute over the least, for the time the call takes.
-const SESSION_SECONDS = 31 * 60;
+export const CURRENCY = 'eur';
+
+// Counted from the deposit, not from the call, so that every call for it sends the same
+// parameters. Stripe wants at least 30 minutes from the creation of the session: the two extra
+// minutes are the time the first call may take. expire_deposit waits 35.
+const SESSION_SECONDS = 32 * 60;
 const CHECKOUT_HOST = 'checkout.stripe.com';
 
 /** "150", "150.5" or "150,50" as minor units; null for anything else. */
@@ -24,71 +28,72 @@ export const isAllowedAmount = (minor: number): boolean =>
 export const feeFor = (amountMinor: number): number =>
   Math.floor((amountMinor * FEE_PERCENT) / 100);
 
-type Terms = { depositId: string; amountMinor: number; feeMinor: number; currency: string };
+/** What was fixed when the deposit was requested, as the database row holds it. */
+export type DepositTerms = {
+  id: string;
+  job_id: string;
+  amount_minor: number;
+  fee_minor: number;
+  currency: string;
+  stripe_account_id: string;
+  created_at: string;
+};
 
 /**
  * A destination charge: the platform charges, the whole amount moves to the subcontractor's
- * account and the fee comes back. Nothing of the customer goes to Stripe from here.
+ * account and the fee comes back. Built from the stored deposit alone: a repeated call with the
+ * same idempotency key must send the same, and Stripe then answers with the same session.
+ * Nothing that changes the total is offered (no codes, tax, tips or local prices), and nothing
+ * of the customer goes to Stripe from here.
  */
-export function checkoutSessionParams({
-  depositId,
-  jobId,
-  amountMinor,
-  feeMinor,
-  currency,
-  destination,
-  appUrl,
-  now,
-}: Terms & {
-  jobId: string;
-  destination: string;
-  appUrl: string;
-  now: number;
-}): Stripe.Checkout.SessionCreateParams {
-  const back = (outcome: 'success' | 'cancelled') => `${appUrl}/jobs/${jobId}?deposit=${outcome}`;
+export function checkoutSessionParams(
+  deposit: DepositTerms,
+  appUrl: string,
+): Stripe.Checkout.SessionCreateParams {
+  const back = (outcome: 'success' | 'cancelled') =>
+    `${appUrl}/jobs/${deposit.job_id}?deposit=${outcome}`;
   return {
     mode: 'payment',
     line_items: [
       {
         quantity: 1,
         price_data: {
-          currency,
-          unit_amount: amountMinor,
-          product_data: { name: `Deposit for job ${jobId.slice(-8)}` },
+          currency: deposit.currency,
+          unit_amount: deposit.amount_minor,
+          product_data: { name: `Deposit for job ${deposit.job_id.slice(-8)}` },
         },
       },
     ],
     payment_intent_data: {
-      transfer_data: { destination },
-      application_fee_amount: feeMinor,
+      transfer_data: { destination: deposit.stripe_account_id },
+      application_fee_amount: deposit.fee_minor,
     },
-    client_reference_id: depositId,
-    metadata: { deposit_id: depositId },
+    adaptive_pricing: { enabled: false },
+    client_reference_id: deposit.id,
+    metadata: { deposit_id: deposit.id },
     success_url: back('success'),
     cancel_url: back('cancelled'),
-    expires_at: Math.floor(now / 1000) + SESSION_SECONDS,
+    expires_at: Math.floor(Date.parse(deposit.created_at) / 1000) + SESSION_SECONDS,
   };
 }
 
 /** What the subcontractor receives, paid from their connected account to their bank. */
-export function payoutParams({
-  depositId,
-  amountMinor,
-  feeMinor,
-  currency,
-}: Terms): Stripe.PayoutCreateParams {
-  return { amount: amountMinor - feeMinor, currency, metadata: { deposit_id: depositId } };
+export function payoutParams(
+  deposit: Pick<DepositTerms, 'id' | 'amount_minor' | 'fee_minor' | 'currency'>,
+  epoch: number,
+): Stripe.PayoutCreateParams {
+  return {
+    amount: deposit.amount_minor - deposit.fee_minor,
+    currency: deposit.currency,
+    metadata: { deposit_id: deposit.id, payout_epoch: String(epoch) },
+  };
 }
 
 export const checkoutKey = (depositId: string): string => `deposit:${depositId}:checkout`;
 
-/**
- * One key per state of the deposit row. A second click, or a retry after the database did not
- * record the payout, reads the same `updated_at` and gets the same payout back from Stripe. A
- * payout that failed or was returned has changed the row, so the next release is a new one.
- */
-export const payoutKey = (depositId: string, updatedAt: string): string =>
-  `deposit:${depositId}:payout:${updatedAt.replace(/\+00:00$|Z$/, '').replace(/\D/g, '')}`;
+/** The epoch changes only when an event says that a payout failed or came back. */
+export const payoutKey = (depositId: string, epoch: number): string =>
+  `deposit:${depositId}:payout:${epoch}`;
 
 /** Only the hosted payment page, or the configured mock, is ever linked. */
 export function safeCheckoutUrl(

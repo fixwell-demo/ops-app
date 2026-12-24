@@ -6,7 +6,6 @@ export type StripeApiHost = { host: string; port: number; protocol: 'http' | 'ht
 
 export type StripeConfig = {
   secretKey: string;
-  currency: string;
   /** Where the payment page sends the customer back to. */
   appUrl: string;
   /** Only for stripe-mock, locally and in CI. */
@@ -26,10 +25,6 @@ export function keyAllowed(secretKey: string, mocked: boolean): boolean {
 }
 
 const settingsSchema = z.object({
-  STRIPE_CURRENCY: z
-    .string()
-    .regex(/^[a-z]{3}$/)
-    .default('eur'),
   STRIPE_API_HOST: z.string().optional(),
   STRIPE_API_PORT: z.coerce.number().int().min(1).max(65535).default(DEFAULT_MOCK_PORT),
   STRIPE_API_PROTOCOL: z.enum(['http', 'https']).default('http'),
@@ -61,13 +56,12 @@ export function stripeConfig(): StripeConfig | null {
   if (!parsed.success)
     return report(String(parsed.error.issues[0].path[0]), 'missing or malformed');
 
-  const { STRIPE_API_HOST: host, APP_URL, STRIPE_CURRENCY: currency } = parsed.data;
+  const { STRIPE_API_HOST: host, APP_URL } = parsed.data;
   const mocked = host !== undefined && host !== STRIPE_HOST;
   if (!keyAllowed(secretKey, mocked)) return report('STRIPE_SECRET_KEY', 'not a test key');
 
   return {
     secretKey,
-    currency,
     appUrl: new URL(APP_URL).origin,
     ...(host !== undefined && {
       apiHost: {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   checkoutKey,
   checkoutSessionParams,
@@ -66,22 +66,19 @@ describe('feeFor', () => {
   });
 });
 
+const ROW = {
+  id: DEPOSIT,
+  job_id: JOB,
+  amount_minor: 15050,
+  fee_minor: 1505,
+  currency: 'eur',
+  stripe_account_id: 'acct_Test123',
+  created_at: '2027-01-01T10:00:00.900123+00:00',
+};
+
 describe('checkoutSessionParams', () => {
   it('is a destination charge with the parameter names of the Stripe API', () => {
-    const now = Date.parse('2027-01-01T10:00:00.900Z');
-
-    expect(
-      checkoutSessionParams({
-        depositId: DEPOSIT,
-        jobId: JOB,
-        amountMinor: 15050,
-        feeMinor: 1505,
-        currency: 'eur',
-        destination: 'acct_Test123',
-        appUrl: 'https://app.example.com',
-        now,
-      }),
-    ).toEqual({
+    expect(checkoutSessionParams(ROW, 'https://app.example.com')).toEqual({
       mode: 'payment',
       line_items: [
         {
@@ -97,36 +94,41 @@ describe('checkoutSessionParams', () => {
         transfer_data: { destination: 'acct_Test123' },
         application_fee_amount: 1505,
       },
+      adaptive_pricing: { enabled: false },
       client_reference_id: DEPOSIT,
       metadata: { deposit_id: DEPOSIT },
       success_url: `https://app.example.com/jobs/${JOB}?deposit=success`,
       cancel_url: `https://app.example.com/jobs/${JOB}?deposit=cancelled`,
-      // Stripe takes 30 minutes at the least: one more, so that a slow request is not refused.
-      expires_at: Date.parse('2027-01-01T10:31:00Z') / 1000,
+      // Over Stripe's minimum of 30 minutes, under the 35 of expire_deposit.
+      expires_at: Date.parse('2027-01-01T10:32:00Z') / 1000,
     });
+  });
+
+  it('is the same at any later time, as a repeated call requires', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const first = checkoutSessionParams(ROW, 'https://app.example.com');
+    vi.advanceTimersByTime(3_600_000);
+
+    expect(checkoutSessionParams(ROW, 'https://app.example.com')).toEqual(first);
+    vi.useRealTimers();
   });
 });
 
 describe('payoutParams', () => {
-  it('pays out the amount without the fee', () => {
-    expect(
-      payoutParams({ depositId: DEPOSIT, amountMinor: 15050, feeMinor: 1505, currency: 'eur' }),
-    ).toEqual({ amount: 13545, currency: 'eur', metadata: { deposit_id: DEPOSIT } });
+  it('pays out the amount without the fee, stamped with the deposit and the epoch', () => {
+    expect(payoutParams(ROW, 2)).toEqual({
+      amount: 13545,
+      currency: 'eur',
+      metadata: { deposit_id: DEPOSIT, payout_epoch: '2' },
+    });
   });
 });
 
 describe('idempotency keys', () => {
-  it('has one checkout key per deposit', () => {
+  it('has one checkout key per deposit and one payout key per epoch', () => {
     expect(checkoutKey(DEPOSIT)).toBe(`deposit:${DEPOSIT}:checkout`);
-  });
-
-  it('has a payout key that changes only when the deposit row does', () => {
-    const paid = '2027-01-01T10:00:00.123456+00:00';
-    const failed = '2027-01-02T10:00:00.123456+00:00';
-
-    expect(payoutKey(DEPOSIT, paid)).toBe(`deposit:${DEPOSIT}:payout:20270101100000123456`);
-    expect(payoutKey(DEPOSIT, paid)).toBe(payoutKey(DEPOSIT, paid));
-    expect(payoutKey(DEPOSIT, failed)).not.toBe(payoutKey(DEPOSIT, paid));
+    expect(payoutKey(DEPOSIT, 1)).toBe(`deposit:${DEPOSIT}:payout:1`);
+    expect(payoutKey(DEPOSIT, 2)).toBe(`deposit:${DEPOSIT}:payout:2`);
   });
 });
 

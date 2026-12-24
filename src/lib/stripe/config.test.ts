@@ -5,7 +5,6 @@ const key = (kind: 'sk' | 'rk', mode: 'test' | 'live') => [kind, mode, 'notareal
 
 const NAMES = [
   'STRIPE_SECRET_KEY',
-  'STRIPE_CURRENCY',
   'STRIPE_API_HOST',
   'STRIPE_API_PORT',
   'STRIPE_API_PROTOCOL',
@@ -41,24 +40,13 @@ describe('stripeConfig', () => {
     expect(logged).not.toHaveBeenCalled();
   });
 
-  it('takes a test key, in euros unless told otherwise', async () => {
+  it('takes a test key', async () => {
     set({ STRIPE_SECRET_KEY: key('sk', 'test') });
 
     expect(await config()).toEqual({
       secretKey: key('sk', 'test'),
-      currency: 'eur',
       appUrl: 'http://localhost:3100',
     });
-  });
-
-  it('takes another currency of three lower-case letters only', async () => {
-    set({ STRIPE_SECRET_KEY: key('sk', 'test'), STRIPE_CURRENCY: 'gbp' });
-    expect((await config())?.currency).toBe('gbp');
-
-    for (const currency of ['EUR', 'eu', 'euro', '€']) {
-      set({ STRIPE_CURRENCY: currency });
-      expect(await config()).toBeNull();
-    }
   });
 
   it.each([key('rk', 'test'), 'something-else'])(

@@ -107,7 +107,6 @@ describe('stripeValues', () => {
         STRIPE_API_HOST: '127.0.0.1',
         STRIPE_API_PORT: '12111',
         STRIPE_API_PROTOCOL: 'http',
-        STRIPE_CURRENCY: 'eur',
         APP_URL: 'http://localhost:3100',
         STRIPE_WEBHOOK_SECRET: 'whsec_random',
       },
@@ -134,7 +133,6 @@ describe('stripeValues', () => {
     const local = 'STRIPE_SECRET_KEY=own-key-not-real\n';
 
     expect(Object.keys(stripeValues('', local, generate).local)).toEqual([
-      'STRIPE_CURRENCY',
       'APP_URL',
       'STRIPE_WEBHOOK_SECRET',
     ]);
