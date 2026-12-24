@@ -33,7 +33,16 @@ async function Waiting({
   config: StripeConfig;
   canManage: boolean;
 }) {
-  const session = await checkoutSession(createStripe(config), config, deposit);
+  const lookup = await checkoutSession(createStripe(config), config, deposit);
+  const session = lookup.kind === 'session' ? lookup.session : null;
+  if (lookup.kind === 'stale') {
+    return (
+      <div className="space-y-3">
+        <p>This request is more than a day old. It will be closed automatically.</p>
+        {canManage && <CancelForm depositId={deposit.id} />}
+      </div>
+    );
+  }
   if (session?.status === 'complete') {
     return <p>Waiting for the payment provider to confirm.</p>;
   }
@@ -55,8 +64,8 @@ async function Waiting({
       {!session && (
         <>
           <p className="text-sm text-slate-700">
-            The payment page is not available right now. A request can be closed 35 minutes after it
-            was made.
+            The payment page is not available right now. A request can be closed 24 hours and 5
+            minutes after it was made.
           </p>
           <Link
             href={`/jobs/${deposit.job_id}`}

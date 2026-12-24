@@ -92,7 +92,7 @@ test('a deposit is moved only by a signature of Stripe and by the office of its 
       const response = await api(request, 'anon', 'POST', `rpc/${name}`, { data });
       await expectNoRight(response, 'anon', name);
     }
-    // Its Checkout Session can still be paid for half an hour.
+    // Its Checkout Session can still be paid: 24 hours and 5 minutes have to pass.
     expect(await call(request, 'fixwell.manager', 'expire_deposit', closing)).toBe(false);
 
     for (const caller of ['fixwell.tech1', 'harbourline.manager'] as const) {

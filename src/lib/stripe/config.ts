@@ -15,6 +15,10 @@ export type StripeConfig = {
 const STRIPE_HOST = 'api.stripe.com';
 const DEFAULT_MOCK_PORT = 12111;
 
+/** An address of its own that takes no money: anything but Stripe's. */
+export const isMocked = (apiHost: StripeApiHost | undefined): boolean =>
+  apiHost !== undefined && apiHost.host !== STRIPE_HOST;
+
 /**
  * Test mode only. A live key is refused wherever it would be sent; against a mock, which takes
  * no money, any other value will do.

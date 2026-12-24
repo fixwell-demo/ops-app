@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   checkoutKey,
   checkoutSessionParams,
+  closableAt,
   feeFor,
+  isStale,
   isAllowedAmount,
   parseAmount,
   payoutKey,
@@ -102,8 +104,6 @@ describe('checkoutSessionParams', () => {
       metadata: { deposit_id: DEPOSIT },
       success_url: 'https://app.example.com/pay/thanks',
       cancel_url: 'https://app.example.com/pay/cancelled',
-      // Over Stripe's minimum of 30 minutes, under the 35 of expire_deposit.
-      expires_at: Date.parse('2027-01-01T10:32:00Z') / 1000,
     });
   });
 
@@ -114,6 +114,21 @@ describe('checkoutSessionParams', () => {
 
     expect(checkoutSessionParams(ROW, 'https://app.example.com')).toEqual(first);
     vi.useRealTimers();
+  });
+});
+
+describe('the age of a deposit', () => {
+  const created = '2027-01-01T10:00:00+00:00';
+  const at = (hours: number, ms = 0) => Date.parse(created) + hours * 3_600_000 + ms;
+
+  it('is too old for a session from 23 hours on: Stripe may have dropped the key', () => {
+    expect(isStale(created, at(23, -1))).toBe(false);
+    expect(isStale(created, at(23))).toBe(true);
+    expect(isStale(created, at(48))).toBe(true);
+  });
+
+  it('can be closed 24 hours and 5 minutes after the request, as the database says', () => {
+    expect(closableAt(created).toISOString()).toBe('2027-01-02T10:05:00.000Z');
   });
 });
 

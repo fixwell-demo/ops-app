@@ -1,6 +1,6 @@
 // Server only: never imported by a client component (src/app/access-rules.test.ts).
 import Stripe from 'stripe';
-import { keyAllowed, type StripeConfig } from './config';
+import { isMocked, keyAllowed, type StripeConfig } from './config';
 
 /** The version the installed SDK ships with: an upgrade of the SDK fails the type check here. */
 export const API_VERSION: NonNullable<ConstructorParameters<typeof Stripe>[1]>['apiVersion'] =
@@ -11,8 +11,7 @@ const TIMEOUT_MS = 10_000;
 
 export function createStripe({ secretKey, apiHost }: StripeConfig): Stripe {
   // Asked again here, so that no other way of building a config reaches Stripe with such a key.
-  const mocked = apiHost !== undefined && apiHost.host !== 'api.stripe.com';
-  if (!keyAllowed(secretKey, mocked)) {
+  if (!keyAllowed(secretKey, isMocked(apiHost))) {
     throw new Error('Only a Stripe test mode key is accepted');
   }
   return new Stripe(secretKey, {

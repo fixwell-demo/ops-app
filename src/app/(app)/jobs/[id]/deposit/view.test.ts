@@ -13,6 +13,8 @@ const deposit = (values: Partial<DepositRow>): DepositRow => ({
   stripe_account_id: 'acct_Test1',
   returned_at: null,
   refunded_at: null,
+  stripe_payment_intent_id: null,
+  released_at: null,
   created_at: '2027-01-01T00:00:00Z',
   ...values,
 });
@@ -26,6 +28,7 @@ describe('statusLabel', () => {
     ['expired', null, 'Expired'],
     ['failed', null, 'Payment failed'],
     ['refunded', null, 'Refunded'],
+    ['paid_late', null, 'Paid after the request was closed. Refund this payment in Stripe.'],
     ['paid', '2027-01-03T00:00:00Z', 'Payout returned, held again'],
     ['released', '2027-01-03T00:00:00Z', 'Payout released'],
   ] as const)('says %s (returned: %s) as "%s"', (status, returnedAt, label) => {

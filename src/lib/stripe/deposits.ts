@@ -8,10 +8,12 @@ export const FEE_PERCENT = 10;
 
 export const CURRENCY = 'eur';
 
-// Counted from the deposit, not from the call, so that every call for it sends the same
-// parameters. Stripe wants at least 30 minutes from the creation of the session: the two extra
-// minutes are the time the first call may take. expire_deposit waits 35.
-const SESSION_SECONDS = 32 * 60;
+const HOUR_MS = 60 * 60 * 1000;
+// Stripe keeps an idempotency key for 24 hours at least and may drop it after that: the same
+// create would then open a second session that can be paid. An hour short of it, to be safe.
+const STALE_AFTER_MS = 23 * HOUR_MS;
+// What `expire_deposit` asks: a session lives 24 hours, Stripe's default.
+const CLOSABLE_AFTER_MS = 24 * HOUR_MS + 5 * 60 * 1000;
 const CHECKOUT_HOST = 'checkout.stripe.com';
 
 /** "150", "150.5" or "150,50" as minor units; null for anything else. */
@@ -23,6 +25,14 @@ export function parseAmount(text: string): number | null {
 
 export const isAllowedAmount = (minor: number): boolean =>
   Number.isInteger(minor) && minor >= MIN_AMOUNT_MINOR && minor <= MAX_AMOUNT_MINOR;
+
+/** Too old to ask Stripe for its session. */
+export const isStale = (createdAt: string, now = Date.now()): boolean =>
+  now - Date.parse(createdAt) >= STALE_AFTER_MS;
+
+/** From when the database lets a pending deposit be closed. */
+export const closableAt = (createdAt: string): Date =>
+  new Date(Date.parse(createdAt) + CLOSABLE_AFTER_MS);
 
 /** As request_deposit computes it: rounded down. */
 export const feeFor = (amountMinor: number): number =>
@@ -36,13 +46,13 @@ export type DepositTerms = {
   fee_minor: number;
   currency: string;
   stripe_account_id: string;
-  created_at: string;
 };
 
 /**
  * A destination charge: the platform charges, the whole amount moves to the subcontractor's
  * account and the fee comes back. Built from the stored deposit alone: a repeated call with the
- * same idempotency key must send the same, and Stripe then answers with the same session.
+ * same idempotency key must send the same, and Stripe then answers with the same session. So
+ * nothing here depends on the time of the call, and the session gets Stripe's 24 hours.
  * Nothing that changes the total is offered (no codes, tax, tips or local prices), and nothing
  * of the customer goes to Stripe from here.
  */
@@ -76,7 +86,6 @@ export function checkoutSessionParams(
     // Public pages: the customer who pays has no account here.
     success_url: `${appUrl}/pay/thanks`,
     cancel_url: `${appUrl}/pay/cancelled`,
-    expires_at: Math.floor(Date.parse(deposit.created_at) / 1000) + SESSION_SECONDS,
   };
 }
 

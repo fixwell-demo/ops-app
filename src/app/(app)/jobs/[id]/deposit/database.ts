@@ -15,6 +15,8 @@ export type DepositRow = Pick<
   | 'status'
   // Copied from the subcontractor when the deposit was requested.
   | 'stripe_account_id'
+  | 'stripe_payment_intent_id'
+  | 'released_at'
   | 'returned_at'
   | 'refunded_at'
   | 'created_at'

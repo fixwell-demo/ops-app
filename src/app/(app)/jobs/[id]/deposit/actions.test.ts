@@ -2,7 +2,9 @@ import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Role } from '@/lib/auth/session';
+import { formatDateTime } from '@/lib/format';
 import { createStripe } from '@/lib/stripe/client';
+import { closableAt } from '@/lib/stripe/deposits';
 import { createClient } from '@/lib/supabase/server';
 import { COMPANY_ID, fakeSupabase, formData } from '@/test/fake-supabase';
 import { cancelDeposit, releasePayout, requestDeposit } from './actions';
@@ -34,7 +36,14 @@ const stripe = {
   checkout: { sessions: { create: vi.fn(), retrieve: vi.fn(), expire: vi.fn() } },
   payouts: { create: vi.fn(), list: vi.fn() },
   balance: { retrieve: vi.fn() },
+  paymentIntents: { retrieve: vi.fn() },
 };
+/** What the SDK's list gives: every item of every page, one after another. */
+const pages = (...all: { metadata: Record<string, string> | null }[][]) => ({
+  async *[Symbol.asyncIterator]() {
+    for (const page of all) yield* page;
+  },
+});
 const stripeError = (type: string, code?: string) =>
   Object.assign(new Error('a message that quotes acct_Secret'), { type, code });
 
@@ -43,6 +52,9 @@ let logged: ReturnType<typeof vi.spyOn>;
 // Sessions are remembered by deposit id for a while: every test has a deposit of its own.
 let made = 0;
 let DEPOSIT: string;
+
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+const HOUR = 3_600_000;
 
 function signedInAs(role: Role | null, deposit: Record<string, unknown> = {}) {
   supabase = fakeSupabase(role);
@@ -62,7 +74,10 @@ function signedInAs(role: Role | null, deposit: Record<string, unknown> = {}) {
       stripe_account_id: 'acct_Test1',
       returned_at: null,
       refunded_at: null,
-      created_at: '2027-01-01T10:00:00+00:00',
+      released_at: '2027-01-01T12:00:00+00:00',
+      stripe_payment_intent_id: 'pi_Test1',
+      // A minute old: the clock moves on with every test.
+      created_at: ago(60_000),
       ...deposit,
     },
   });
@@ -89,6 +104,7 @@ const stripeCalls = () =>
     stripe.payouts.create,
     stripe.payouts.list,
     stripe.balance.retrieve,
+    stripe.paymentIntents.retrieve,
   ].flatMap((call) => call.mock.calls);
 
 // The limits live as long as the module: every test starts well past the window of the last.
@@ -107,8 +123,13 @@ beforeEach(() => {
   stripe.checkout.sessions.retrieve.mockReset().mockResolvedValue(session);
   stripe.checkout.sessions.expire.mockReset().mockResolvedValue({ status: 'expired' });
   stripe.payouts.create.mockReset().mockResolvedValue({ id: 'po_Test1' });
-  stripe.payouts.list.mockReset().mockResolvedValue({ data: [] });
-  stripe.balance.retrieve.mockReset().mockResolvedValue({ available: [] });
+  stripe.payouts.list.mockReset().mockReturnValue(pages([]));
+  stripe.balance.retrieve
+    .mockReset()
+    .mockResolvedValue({ available: [{ currency: 'eur', amount: 100_000 }] });
+  stripe.paymentIntents.retrieve.mockReset().mockResolvedValue({
+    latest_charge: { refunded: false },
+  });
   from('203.0.113.7');
   logged = vi.spyOn(console, 'error').mockImplementation(() => {});
   signedInAs('manager');
@@ -305,59 +326,121 @@ describe('cancelDeposit', () => {
     },
   );
 
-  it('does not end a session that was paid', async () => {
-    stripe.checkout.sessions.retrieve.mockResolvedValue({ id: 'cs_test_Abc', status: 'complete' });
+  const answer = (error: string) => ({ ok: false, error });
+  const UNKNOWN = answer('The payment provider did not answer. Try again in a moment.');
+  const PAID = answer('This payment was already made.');
+  const session = (status: string | null) => ({ id: 'cs_test_Abc', status, url: null });
+  const createdAt = (age: number) => signedInAs('manager', { created_at: ago(age) });
+  const nothingChanged = () => {
+    expect(rpcNames()).toEqual([]);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  };
 
-    expect(await cancel()).toEqual(TOO_LATE);
+  it('does not end a session that was paid', async () => {
+    stripe.checkout.sessions.retrieve.mockResolvedValue(session('complete'));
+
+    expect(await cancel()).toEqual(PAID);
     expect(stripe.checkout.sessions.expire).not.toHaveBeenCalled();
     expect(rpcNames()).toEqual([]);
   });
 
-  it.each([
-    ['StripeInvalidRequestError', TOO_LATE],
-    ['StripeConnectionError', NO_ANSWER],
-  ])('says what a %s of the expiry means', async (type, answer) => {
-    stripe.checkout.sessions.expire.mockRejectedValue(stripeError(type));
+  it('is done for a session that has expired already, leaving the deposit to the event', async () => {
+    stripe.checkout.sessions.retrieve.mockResolvedValue(session('expired'));
 
-    expect(await cancel()).toEqual(answer);
+    expect(await cancel()).toEqual({ ok: true });
+    expect(stripe.checkout.sessions.expire).not.toHaveBeenCalled();
+    expect(rpcNames()).toEqual([]);
+  });
+
+  // Stripe refuses to expire what is not open: the session says what became of it.
+  it.each([
+    ['complete', PAID],
+    ['expired', { ok: true }],
+    ['open', UNKNOWN],
+  ])('reads a session whose expiry is refused: %s', async (status, result) => {
+    stripe.checkout.sessions.retrieve
+      .mockResolvedValueOnce(session('open'))
+      .mockResolvedValueOnce(session(status));
+    stripe.checkout.sessions.expire.mockRejectedValue(stripeError('StripeInvalidRequestError'));
+
+    expect(await cancel()).toEqual(result);
+    expect(rpcNames()).toEqual([]);
     expect(String(logged.mock.calls)).not.toContain('acct_Secret');
   });
 
-  it.each([true, false])(
-    'is done for a session that has expired, closed by the database or not yet (%s)',
-    async (closed) => {
-      stripe.checkout.sessions.retrieve.mockResolvedValue({ id: 'cs_test_Abc', status: 'expired' });
-      supabase.respondRpc('expire_deposit', { data: closed });
+  const unknowns: [string, Error][] = [
+    ['a connection error', stripeError('StripeConnectionError')],
+    ['a timeout', Object.assign(new Error('timed out'), { name: 'TimeoutError' })],
+    ['a server error', stripeError('StripeAPIError')],
+  ];
+  it.each(
+    (['create', 'retrieve', 'expire'] as const).flatMap((call) =>
+      unknowns.map(([what, error]) => [what, call, error] as const),
+    ),
+  )('changes nothing after %s of the %s call', async (_what, call, error) => {
+    stripe.checkout.sessions[call].mockRejectedValue(error);
 
-      expect(await cancel()).toEqual({ ok: true });
-      expect(rpcNames()).toEqual(['expire_deposit']);
-      expect(stripe.checkout.sessions.expire).not.toHaveBeenCalled();
+    expect(await cancel()).toEqual(UNKNOWN);
+    nothingChanged();
+    expect(String(logged.mock.calls)).not.toContain('acct_Secret');
+  });
+
+  it('changes nothing for a session without a status', async () => {
+    stripe.checkout.sessions.retrieve.mockResolvedValue(session(null));
+
+    expect(await cancel()).toEqual(UNKNOWN);
+    nothingChanged();
+  });
+
+  it('says when a request that Stripe refuses can be closed, and closes nothing yet', async () => {
+    stripe.checkout.sessions.create.mockRejectedValue(stripeError('StripeInvalidRequestError'));
+
+    const result = await cancel();
+
+    expect(result).toEqual(
+      answer(
+        expect.stringContaining('The payment provider refused this request. It can be closed'),
+      ),
+    );
+    nothingChanged();
+  });
+
+  it.each([23 * HOUR, 24 * HOUR + 5 * 60_000 - 1000])(
+    'asks neither Stripe nor the database about a request %i ms old, and says when to close it',
+    async (age) => {
+      createdAt(age);
+      const closable = formatDateTime(closableAt(ago(age)).toISOString());
+
+      expect(await cancel()).toEqual(answer(`This request can be closed from ${closable}.`));
+      expect(stripeCalls()).toEqual([]);
+      nothingChanged();
     },
   );
 
+  it('still ends the session of a request just under 23 hours old', async () => {
+    createdAt(23 * HOUR - 1000);
+
+    expect(await cancel()).toEqual({ ok: true });
+    expect(stripe.checkout.sessions.expire).toHaveBeenCalled();
+  });
+
   it.each([
     [true, { ok: true }],
-    [
-      false,
-      {
-        ok: false,
-        error:
-          'The payment provider did not answer. This request can be closed 35 minutes after it was made.',
-      },
-    ],
+    [false, TOO_LATE],
   ])(
-    'leaves it to the database when there is no session to be had (closed: %s)',
-    async (closed, answer) => {
-      stripe.checkout.sessions.create.mockRejectedValue(stripeError('StripeInvalidRequestError'));
+    'leaves a request older than 24 h 5 min to the database alone (closed: %s)',
+    async (closed, result) => {
+      createdAt(24 * HOUR + 5 * 60_000 + 1000);
       supabase.respondRpc('expire_deposit', { data: closed });
 
-      expect(await cancel()).toEqual(answer);
+      expect(await cancel()).toEqual(result);
       expect(supabase.calls).toEqual([{ name: 'expire_deposit', args: { p_deposit_id: DEPOSIT } }]);
+      expect(stripeCalls()).toEqual([]);
     },
   );
 
   it('fails when the database does', async () => {
-    stripe.checkout.sessions.create.mockRejectedValue(stripeError('StripeConnectionError'));
+    createdAt(25 * HOUR);
     supabase.respondRpc('expire_deposit', { error: { code: 'XX000', message: 'no' } });
 
     expect(await cancel()).toEqual(FAILED);
@@ -439,26 +522,95 @@ describe('releasePayout', () => {
     expect(stripe.payouts.create).toHaveBeenCalled();
   });
 
+  it('counts a balance without a euro entry as nothing', async () => {
+    stripe.balance.retrieve.mockResolvedValue({ available: [{ currency: 'usd', amount: 99_999 }] });
+
+    expect(await release()).toEqual(NOT_AVAILABLE);
+    expect(stripe.payouts.create).not.toHaveBeenCalled();
+  });
+
+  // stripe-mock's balance has no euro entry.
+  it('pays without a euro entry when a mock is configured', async () => {
+    vi.stubEnv('STRIPE_API_HOST', '127.0.0.1');
+    stripe.balance.retrieve.mockResolvedValue({ available: [{ currency: 'usd', amount: 0 }] });
+
+    expect(await release()).toEqual({ ok: true });
+    expect(stripe.payouts.create).toHaveBeenCalled();
+  });
+
+  it('creates no payout for a charge that Stripe says was refunded', async () => {
+    stripe.paymentIntents.retrieve.mockResolvedValue({ latest_charge: { refunded: true } });
+
+    expect(await release()).toEqual({
+      ok: false,
+      error: 'This payment was refunded. Nothing can be paid out.',
+    });
+    expect(stripe.paymentIntents.retrieve).toHaveBeenCalledWith('pi_Test1', {
+      expand: ['latest_charge'],
+    });
+    expect(stripe.payouts.create).not.toHaveBeenCalled();
+    expect(supabase.writes()).toEqual([]);
+  });
+
+  it.each([null, 'ch_Test1'])(
+    'pays nothing when the charge is not to be seen (%s)',
+    async (one) => {
+      stripe.paymentIntents.retrieve.mockResolvedValue({ latest_charge: one });
+
+      expect(await release()).toEqual(NO_ANSWER);
+      expect(stripe.payouts.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it('pays nothing when the charge cannot be asked for', async () => {
+    stripe.paymentIntents.retrieve.mockRejectedValue(stripeError('StripeConnectionError'));
+
+    expect(await release()).toEqual(NO_ANSWER);
+    expect(stripe.payouts.create).not.toHaveBeenCalled();
+  });
+
+  it.each([{ stripe_payment_intent_id: null }, { released_at: null }])(
+    'pays nothing for a deposit that cannot be checked: %o',
+    async (values) => {
+      signedInAs('manager', { status: 'released', ...values });
+
+      expect(await release()).toEqual(FAILED);
+      expect(stripeCalls()).toEqual([]);
+    },
+  );
+
+  it('finds a payout of this deposit and epoch on a later page', async () => {
+    const others = Array.from({ length: 100 }, () => ({ metadata: null }));
+    stripe.payouts.list.mockReturnValue(
+      pages(others, [{ metadata: { deposit_id: DEPOSIT, payout_epoch: '2' } }]),
+    );
+
+    expect(await release()).toEqual({ ok: true });
+    expect(stripe.payouts.create).not.toHaveBeenCalled();
+  });
+
   // Stripe forgets an idempotency key after a day, which is less than a payout can take.
   it('does not pay again what a payout of this deposit and epoch already carries', async () => {
-    stripe.payouts.list.mockResolvedValue({
-      data: [{ metadata: { deposit_id: DEPOSIT, payout_epoch: '2' } }],
-    });
+    stripe.payouts.list.mockReturnValue(
+      pages([{ metadata: { deposit_id: DEPOSIT, payout_epoch: '2' } }]),
+    );
     stripe.balance.retrieve.mockResolvedValue({ available: [{ currency: 'eur', amount: 0 }] });
 
     expect(await release()).toEqual({ ok: true });
-    expect(stripe.payouts.list).toHaveBeenCalledWith({ limit: 100 }, account);
+    // From a minute before the release: a payout of this attempt cannot be older.
+    const created = { gte: Date.parse('2027-01-01T11:59:00Z') / 1000 };
+    expect(stripe.payouts.list).toHaveBeenCalledWith({ limit: 100, created }, account);
     expect(stripe.payouts.create).not.toHaveBeenCalled();
   });
 
   it('pays after a payout of an earlier epoch, or of another deposit', async () => {
-    stripe.payouts.list.mockResolvedValue({
-      data: [
+    stripe.payouts.list.mockReturnValue(
+      pages([
         { metadata: { deposit_id: DEPOSIT, payout_epoch: '1' } },
         { metadata: { deposit_id: 'another', payout_epoch: '2' } },
         { metadata: null },
-      ],
-    });
+      ]),
+    );
 
     await release();
 

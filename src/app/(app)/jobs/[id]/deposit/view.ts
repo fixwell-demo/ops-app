@@ -9,6 +9,7 @@ const STATUS_LABELS: Record<DepositStatus, string> = {
   expired: 'Expired',
   failed: 'Payment failed',
   refunded: 'Refunded',
+  paid_late: 'Paid after the request was closed. Refund this payment in Stripe.',
 };
 
 const IN_PROGRESS: readonly DepositStatus[] = ['pending', 'paid', 'released'];
