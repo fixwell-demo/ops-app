@@ -75,6 +75,18 @@ describe('callerAddress', () => {
     expect(from('2001:db8:1:2::1')).not.toBe(from('2001:db8:1:3::1'));
   });
 
+  // One /64 for these would be one key for all of IPv4.
+  it('keys an IPv4 address written as IPv6 by the IPv4 address', () => {
+    expect(from('::ffff:203.0.113.7')).toBe('203.0.113.7');
+    expect(from('::ffff:203.0.113.8')).toBe('203.0.113.8');
+    expect(from('::ffff:102:304')).toBe('1.2.3.4');
+    expect(from('0:0:0:0:0:FFFF:0102:0304')).toBe('1.2.3.4');
+  });
+
+  it('ignores the zone of a link-local address', () => {
+    expect(from('fe80::1%eth0')).toBe(from('fe80::2'));
+  });
+
   it.each(['', 'garbage', ':::::', '203.0.113.7:443x', 'a'.repeat(500)])(
     'shares one key for %j',
     (value) => {

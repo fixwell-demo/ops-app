@@ -40,16 +40,39 @@ export function publicValues(status) {
   );
 }
 
+/** Quoted where a bare value would be read back differently, as with "#". */
+function envLine(name, value) {
+  if (!/[\s#"'`]/.test(value)) return `${name}=${value}`;
+  const quote = ['"', "'", '`'].find((mark) => !value.includes(mark)) ?? '"';
+  return `${name}=${quote}${value}${quote}`;
+}
+
 /**
+ * Lines that already say the right thing stay byte for byte, however they are written: only
+ * what is missing or has another value is added at the end.
+ *
  * @param {string} current content of the file, empty if there is none
  * @param {Record<string, string>} values
  */
 export function mergeEnvFile(current, values) {
+  const parsed = parseEnv(current);
+  const changed = Object.entries(values).filter(([name, value]) => parsed[name] !== value);
+  if (changed.length === 0) return current;
+  const names = new Set(changed.map(([name]) => name));
   const kept = current
+    .replace(/\n$/, '')
     .split('\n')
-    .filter((line) => line !== '' && !Object.hasOwn(values, line.split('=')[0].trim()));
-  const added = Object.entries(values).map(([name, value]) => `${name}=${value}`);
-  return [...kept, ...added].join('\n') + '\n';
+    .filter(
+      (line) =>
+        !names.has(
+          line
+            .split('=')[0]
+            .replace(/^\s*export\s+/, '')
+            .trim(),
+        ),
+    );
+  const added = changed.map(([name, value]) => envLine(name, value));
+  return [...(current ? kept : []), ...added].join('\n') + '\n';
 }
 
 /**

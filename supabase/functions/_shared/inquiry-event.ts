@@ -30,7 +30,8 @@ export const inquiryCreatedSchema = z.strictObject({
   data: z.strictObject({
     inquiry_id: z.int().min(1),
     name: text(120),
-    email: upTo(z.email(), 254),
+    // The browser's rule; zod's default refuses addresses the contract allows, such as a&b@.
+    email: upTo(z.email({ pattern: z.regexes.html5Email }), 254),
     phone: upTo(z.string(), 40).nullish(),
     service: z.enum(keys(SERVICES)),
     message: text(2000),
@@ -52,6 +53,16 @@ export type InquiryRow = {
   message: string;
 };
 
+/** The fields without a column of their own, so that staff still see them. */
+function withDetails({ message, preferred_date, postcode }: InquiryCreatedEvent['data']): string {
+  const details = [
+    ['Preferred date', preferred_date],
+    ['Postcode', postcode?.trim()],
+  ].filter(([, value]) => value);
+  const lines = details.map(([label, value]) => `${label}: ${value}`);
+  return lines.length ? `${message}\n\n${lines.join('\n')}` : message;
+}
+
 export function toInquiryRow({ source, data }: InquiryCreatedEvent): InquiryRow {
   return {
     source: SOURCES[source],
@@ -60,6 +71,6 @@ export function toInquiryRow({ source, data }: InquiryCreatedEvent): InquiryRow 
     customer_email: data.email,
     // The contract allows "", the table does not.
     customer_phone: data.phone?.trim() || null,
-    message: data.message,
+    message: withDetails(data),
   };
 }

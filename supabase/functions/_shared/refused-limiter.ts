@@ -33,15 +33,34 @@ export type RefusedLimiter = ReturnType<typeof createRefusedLimiter>;
 /** Everybody whose address cannot be read. */
 const UNKNOWN = 'unknown';
 
-/** One visitor usually has a whole /64, so IPv6 addresses count by that prefix. */
+const IPV4_MAPPED = '0:0:0:0:0:ffff';
+
+/** The eight groups of an IPv6 address, without leading zeros. Throws if it is none. */
+function groups(address: string): string[] {
+  // The URL parser writes every form of an address, dotted tails included, the same way.
+  const [head, tail = ''] = new URL(`http://[${address}]`).hostname.slice(1, -1).split('::');
+  const start = head ? head.split(':') : [];
+  const end = tail ? tail.split(':') : [];
+  const zeros = Array<string>(8 - start.length - end.length).fill('0');
+  return [...start, ...zeros, ...end];
+}
+
+/**
+ * One visitor usually has a whole /64, so IPv6 addresses count by that prefix. The same rules
+ * as `src/lib/client-address.ts`, which needs Node.
+ */
 function ipv6Key(address: string): string {
   try {
-    // The URL parser writes every form of an address the same way.
-    const [head, tail = ''] = new URL(`http://[${address}]`).hostname.slice(1, -1).split('::');
-    const start = head ? head.split(':') : [];
-    const end = tail ? tail.split(':') : [];
-    const zeros = Array<string>(8 - start.length - end.length).fill('0');
-    return `${[...start, ...zeros, ...end].slice(0, 4).join(':')}::/64`;
+    const parts = groups(address.split('%')[0]);
+    // An IPv4 caller on a dual-stack socket: the /64 of these would be one key for all of IPv4.
+    if (parts.slice(0, 6).join(':') === IPV4_MAPPED) {
+      return parts
+        .slice(6)
+        .map((part) => parseInt(part, 16))
+        .flatMap((value) => [value >> 8, value & 0xff])
+        .join('.');
+    }
+    return `${parts.slice(0, 4).join(':')}::/64`;
   } catch {
     return UNKNOWN;
   }

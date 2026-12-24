@@ -97,7 +97,7 @@ const UNAUTHORIZED = { error: 'unauthorized' };
 const INVALID = { error: 'invalid_payload' };
 const UNAVAILABLE = { error: 'unavailable' };
 const TOO_LARGE = { error: 'payload_too_large' };
-const big = 'x'.repeat(16_385);
+const big = 'x'.repeat(32_769);
 
 describe('a signed event', () => {
   it('is accepted with one database call', async () => {
@@ -122,9 +122,9 @@ describe('a signed event', () => {
         customer_name: 'Avery Pemberton',
         customer_email: 'avery@example.com',
         customer_phone: '555-0134',
-        message: 'The kitchen tap drips.',
+        message: 'The kitchen tap drips.\n\nPostcode: NB1 2AB',
       },
-      p_summary: { name: 'A*** P***', email: 'a***@example.com', service: 'plumbing' },
+      p_summary: { name: 'A*** P***', email: 'a***@e***.com', service: 'plumbing' },
     } satisfies IngestArgs);
   });
 
@@ -157,6 +157,21 @@ describe('a signed event', () => {
   });
 });
 
+// A PHP sender escapes all non-ASCII text, which makes an emoji 12 bytes long.
+it('accepts 2000 emoji sent as \\u escapes', async () => {
+  const { handler, ingest } = setup();
+  const message = '\u{1F600}'.repeat(2000);
+  const body = JSON.stringify({ ...EVENT, data: { ...EVENT.data, message } }).replace(
+    /[^\x20-\x7e]/g,
+    (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+  expect(body.length).toBeGreaterThan(24_000);
+
+  expect((await handler(await request({ body }))).status).toBe(202);
+
+  expect(ingest.mock.calls[0][0].p_inquiry.message).toContain(message);
+});
+
 describe('refusals', () => {
   it.each(['GET', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'])('answers %s with 405', async (method) => {
     const { handler, ingest } = setup();
@@ -175,7 +190,7 @@ describe('refusals', () => {
 
   it('refuses a declared length over the cap without reading', async () => {
     const { handler } = setup();
-    const req = await request({ headers: { 'content-length': '16385' } });
+    const req = await request({ headers: { 'content-length': '32769' } });
 
     await expectResponse(await handler(req), 413, TOO_LARGE);
     expect(req.bodyUsed).toBe(false);
@@ -199,13 +214,13 @@ describe('refusals', () => {
     await expectResponse(await handler(req), 413, TOO_LARGE);
 
     expect(cancelled).toBe(true);
-    expect(pulled).toBeLessThan(10);
+    expect(pulled).toBeLessThan(12);
     expect(ingest).not.toHaveBeenCalled();
   });
 
-  it('accepts a body of exactly 16 KiB', async () => {
+  it('accepts a body of exactly 32 KiB', async () => {
     const { handler } = setup();
-    const body = JSON.stringify(EVENT).padEnd(16_384, ' ');
+    const body = JSON.stringify(EVENT).padEnd(32_768, ' ');
 
     expect((await handler(await request({ body }))).status).toBe(202);
   });
@@ -290,6 +305,28 @@ describe('database failures', () => {
     expect(log).toHaveBeenCalledWith(expect.objectContaining({ status }));
   });
 
+  it('answers 409 for an event id of another company', async () => {
+    const { handler, log } = setup({
+      ingest: async () => ({
+        data: null,
+        error: { code: '23505', message: 'event id belongs to another company' },
+      }),
+    });
+
+    await expectResponse(await handler(await request()), 409, { error: 'conflict' });
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'event_company_conflict', status: 409 }),
+    );
+  });
+
+  it('answers 503 for any other unique violation', async () => {
+    const { handler } = setup({
+      ingest: async () => ({ data: null, error: { code: '23505', message: 'duplicate key' } }),
+    });
+
+    await expectResponse(await handler(await request()), 503, UNAVAILABLE);
+  });
+
   it('answers 503 when the call throws', async () => {
     const { handler } = setup({
       ingest: async () => {
@@ -342,7 +379,7 @@ describe('the limiter for refused requests', () => {
     headers: { 'x-forwarded-for': address, 'x-fixwell-signature': null },
   });
 
-  it('answers the eleventh request of a caller with 429', async () => {
+  it('answers the eleventh refused request of a caller with 429', async () => {
     const { handler, ingest } = setup();
     for (let i = 0; i < 5; i++) {
       expect((await handler(await request(unsigned('203.0.113.7')))).status).toBe(401);
@@ -350,12 +387,24 @@ describe('the limiter for refused requests', () => {
       expect((await handler(await request(tooLarge))).status).toBe(413);
     }
 
-    const req = await request(from('203.0.113.7'));
-    await expectResponse(await handler(req), 429, { error: 'too_many_requests' });
+    const tooMany = { error: 'too_many_requests' };
+    await expectResponse(await handler(await request(unsigned('203.0.113.7'))), 429, tooMany);
+    const tooLarge = { body: big, ...from('203.0.113.7') };
+    await expectResponse(await handler(await request(tooLarge)), 429, tooMany);
 
-    expect(req.bodyUsed).toBe(false);
     expect(ingest).not.toHaveBeenCalled();
-    expect((await handler(await request(from('203.0.113.8')))).status).toBe(202);
+    expect((await handler(await request(unsigned('203.0.113.8')))).status).toBe(401);
+  });
+
+  // Callers share keys (a gateway, NAT, no address at all), so refusals must not lock out
+  // the sender that holds the secret.
+  it('never refuses a correctly signed delivery', async () => {
+    const { handler } = setup();
+    for (let i = 0; i < 20; i++) await handler(await request(unsigned('203.0.113.7')));
+
+    expect((await handler(await request(from('203.0.113.7')))).status).toBe(202);
+    const invalidSigned = await request({ body: '{}', ...from('203.0.113.7') });
+    expect((await handler(invalidSigned)).status).toBe(422);
   });
 
   it('does not count accepted, invalid or wrong-method requests', async () => {
@@ -376,11 +425,11 @@ describe('the limiter for refused requests', () => {
       limiter: createRefusedLimiter({ now: () => at }),
     });
     for (let i = 0; i < 10; i++) await handler(await request(unsigned('203.0.113.7')));
-    expect((await handler(await request(from('203.0.113.7')))).status).toBe(429);
+    expect((await handler(await request(unsigned('203.0.113.7')))).status).toBe(429);
 
     at += 60_000;
 
-    expect((await handler(await request(from('203.0.113.7')))).status).toBe(202);
+    expect((await handler(await request(unsigned('203.0.113.7')))).status).toBe(401);
   });
 });
 
@@ -393,6 +442,19 @@ describe('logging', () => {
     expect(log.mock.calls).toEqual([
       [{ delivery: DELIVERY, outcome: 'accepted', status: 202, ms: 0 }],
     ]);
+  });
+
+  it('names the fields that failed the schema, and no values', async () => {
+    const { handler, log } = setup();
+    const data = { ...EVENT.data, email: 'not an address', consent: false, extra: 'echo-me' };
+
+    await handler(await request({ body: JSON.stringify({ ...EVENT, data }) }));
+
+    expect(log.mock.calls[0][0].fields?.sort()).toEqual(['data', 'data.consent', 'data.email']);
+    const written = JSON.stringify(log.mock.calls);
+    for (const value of ['not an address', 'echo-me', 'Avery', '555-0134', 'kitchen']) {
+      expect(written).not.toContain(value);
+    }
   });
 
   it('leaves out a delivery id that is not a uuid', async () => {

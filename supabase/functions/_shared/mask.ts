@@ -10,10 +10,14 @@ export function maskName(name: string): string {
   return words.map((word) => first(word) + HIDDEN).join(' ') || HIDDEN;
 }
 
+/** The domain is masked too: a family's own domain would give the surname back. */
 export function maskEmail(email: string): string {
   const at = email.lastIndexOf('@');
   if (at < 0 || at === email.length - 1) return HIDDEN;
-  return `${first(email.slice(0, at))}${HIDDEN}${email.slice(at)}`;
+  const domain = email.slice(at + 1);
+  const dot = domain.lastIndexOf('.');
+  const suffix = dot < 0 ? '' : domain.slice(dot);
+  return `${first(email.slice(0, at))}${HIDDEN}@${first(domain)}${HIDDEN}${suffix}`;
 }
 
 export function maskPhone(phone: string | null): string | null {

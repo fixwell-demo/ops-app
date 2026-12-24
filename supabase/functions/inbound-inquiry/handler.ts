@@ -1,13 +1,17 @@
 /**
  * POST /functions/v1/inbound-inquiry. The order is fixed: method, size, signature and
  * timestamp, then parsing. Nothing from an unverified request is parsed or written.
+ *
+ * The limiter is consulted only for a request that is refused anyway: callers can share a
+ * key, so a correctly signed delivery is never turned away for what others sent.
  */
 import { inquiryCreatedSchema, toInquiryRow, type InquiryRow } from '../_shared/inquiry-event.ts';
 import { maskEmail, maskName } from '../_shared/mask.ts';
 import { callerAddress, type RefusedLimiter } from '../_shared/refused-limiter.ts';
 import { verifySignature } from '../_shared/signature.ts';
 
-const MAX_BODY_BYTES = 16 * 1024;
+// A contract-valid event can pass 24 KB: a sender may escape an emoji as 12 bytes.
+const MAX_BODY_BYTES = 32 * 1024;
 const EVENT = 'inquiry.created';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -30,13 +34,15 @@ export type LogEntry = {
   code?: string;
   /** Name of a missing environment variable. */
   missing?: string;
+  /** Paths of the fields that failed the schema, never their values. */
+  fields?: string[];
 };
 
 export type HandlerDeps = {
   config: { ok: true; secret: string; companySlug: string; clientIpHeader?: string } | NotReady;
   ingest: (args: IngestArgs) => Promise<{
     data: { inquiry_id: string | null; duplicate: boolean }[] | null;
-    error: { code?: string } | null;
+    error: { code?: string; message?: string } | null;
   }>;
   limiter: RefusedLimiter;
   log: (entry: LogEntry) => void;
@@ -51,6 +57,7 @@ type Result = {
   outcome: string;
   code?: string;
   missing?: string;
+  fields?: string[];
 };
 
 const fail = (status: number, error: string, outcome = error): Result => ({
@@ -95,8 +102,12 @@ function parseJson(body: Uint8Array): unknown {
   }
 }
 
-/** SQLSTATE of a database call to a response. */
-function databaseFailure(code: string | undefined): Result {
+/** A failed database call to a response. */
+function databaseFailure({ code, message }: { code?: string; message?: string }): Result {
+  // Sending it again cannot succeed, so this is not a 503.
+  if (code === '23505' && message === 'event id belongs to another company') {
+    return { ...fail(409, 'conflict', 'event_company_conflict'), code };
+  }
   // Data the schema let through and the database did not: class 22, not null, check.
   if (code && (code.startsWith('22') || code === '23502' || code === '23514')) {
     return { ...invalid(), outcome: 'rejected_by_database', code };
@@ -112,13 +123,15 @@ async function receive(request: Request, deps: HandlerDeps): Promise<Result> {
   const { config, limiter } = deps;
   const header = config.ok ? config.clientIpHeader : undefined;
   const caller = callerAddress(request.headers, header);
-  if (limiter.isBlocked(caller)) return fail(429, 'too_many_requests');
+  /** Counts a refusal; a caller that had too many already is told only that. */
+  const refuse = (result: Result) => {
+    const blocked = limiter.isBlocked(caller);
+    limiter.record(caller);
+    return blocked ? fail(429, 'too_many_requests') : result;
+  };
 
   const body = await readBody(request);
-  if (body === null) {
-    limiter.record(caller);
-    return fail(413, 'payload_too_large');
-  }
+  if (body === null) return refuse(fail(413, 'payload_too_large'));
 
   if (!config.ok) return { ...unavailable('not_configured'), missing: config.missing };
   const verification = await verifySignature({
@@ -129,13 +142,16 @@ async function receive(request: Request, deps: HandlerDeps): Promise<Result> {
     nowSeconds: Math.floor(deps.now() / 1000),
   });
   if (!verification.ok) {
-    limiter.record(caller);
-    return fail(401, 'unauthorized', `unauthorized_${verification.reason}`);
+    return refuse(fail(401, 'unauthorized', `unauthorized_${verification.reason}`));
   }
 
   if (request.headers.get('x-fixwell-event') !== EVENT) return invalid();
   const parsed = inquiryCreatedSchema.safeParse(parseJson(body));
-  if (!parsed.success) return invalid();
+  if (!parsed.success) {
+    // The schema is strict, so every segment of a path is a name of the contract.
+    const paths = parsed.error.issues.map((issue) => issue.path.join('.') || '(root)');
+    return { ...invalid(), fields: [...new Set(paths)] };
+  }
 
   const event = parsed.data;
   const row = toInquiryRow(event);
@@ -151,7 +167,7 @@ async function receive(request: Request, deps: HandlerDeps): Promise<Result> {
       service: row.service_type,
     },
   });
-  if (error) return databaseFailure(error.code);
+  if (error) return databaseFailure(error);
   const stored = data?.[0];
   if (!stored) return unavailable('database_error');
 
@@ -177,6 +193,7 @@ export function createHandler(deps: HandlerDeps): (request: Request) => Promise<
       ms: deps.now() - started,
       ...(result.code ? { code: result.code } : {}),
       ...(result.missing ? { missing: result.missing } : {}),
+      ...(result.fields ? { fields: result.fields } : {}),
     });
     return new Response(JSON.stringify(result.body), {
       status: result.status,

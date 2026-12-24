@@ -82,13 +82,14 @@ page is rendered.
 
 Another system delivers a new inquiry to the Edge Function `supabase/functions/inbound-inquiry/`: a `POST` of an `inquiry.created` event (`contracts/inquiry.created.json`) with `X-Fixwell-Event`, `X-Fixwell-Delivery`, `X-Fixwell-Timestamp` (unix seconds) and `X-Fixwell-Signature`, which is `sha256=` plus the hex HMAC-SHA256 of `<timestamp>.<raw body>` with a shared secret.
 
-Checks, in order: method, callers refused too often (best effort, per function instance), size (16 KiB), signature and timestamp (within 300 seconds) over the raw bytes, then the event header and the schema. Nothing unverified is parsed.
+Checks, in order: method, size (32 KiB), signature and timestamp (within 300 seconds) over the raw bytes, then the event header and the schema. Nothing unverified is parsed. A caller refused too often for size or signature gets 429 (best effort, per function instance); a correctly signed delivery is never limited.
 
 | Status | When |
 |---|---|
 | 202, 200 | accepted; already delivered (same `inquiry_id`) |
 | 401, 422 | signature or timestamp refused; event not valid |
-| 405, 413, 429 | not `POST`; over 16 KiB; refused too often |
+| 405, 413, 429 | not `POST`; over 32 KiB; refused too often |
+| 409 | the event id was already used by another company: do not retry |
 | 503 | database unavailable: deliver again |
 
 The event `id` is the idempotency key: retries and replays create no second inquiry. The delivery log (`inbound_events`, readable by the company's office roles) keeps a masked summary of the sender; function logs hold the delivery id, outcome, status and duration.

@@ -28,7 +28,7 @@ import {
 
 const test = base.extend<{ marker: string }>({ marker: markerFixture });
 
-const MAX_BODY_BYTES = 16 * 1024;
+const MAX_BODY_BYTES = 32 * 1024;
 const UNAUTHORIZED = { error: 'unauthorized' };
 const INVALID = { error: 'invalid_payload' };
 const TOO_LARGE = { error: 'payload_too_large' };
@@ -143,6 +143,19 @@ test.describe('accepted and repeated deliveries', () => {
       expect(await inquiriesOf(request, marker)).toMatchObject([{ service_type: stored }]);
     });
   }
+
+  test('2000 emoji sent as \\u escapes are accepted', async ({ request, marker }) => {
+    const message = '\u{1F600}'.repeat(2000);
+    const escaped = JSON.stringify(inquiryEvent(marker, { message })).replace(
+      /[^\x20-\x7e]/g,
+      (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    );
+    expect(escaped.length).toBeGreaterThan(24_000);
+
+    await expectAccepted(await post(request, await signedDelivery(Buffer.from(escaped))));
+
+    expect(await inquiriesOf(request, marker)).toMatchObject([{ message }]);
+  });
 
   test('a name of 120 characters is accepted', async ({ request, marker }) => {
     const name = marker.padEnd(120, 'a');
@@ -333,13 +346,13 @@ test.describe('method and size', () => {
     return body;
   };
 
-  test('a signed body of exactly 16 KiB is accepted', async ({ request, marker }) => {
+  test('a signed body of exactly 32 KiB is accepted', async ({ request, marker }) => {
     const body = padded(inquiryEvent(marker), MAX_BODY_BYTES);
 
     await expectAccepted(await post(request, await signedDelivery(body)));
   });
 
-  test('a signed body one byte over 16 KiB is too large', async ({ request, marker }) => {
+  test('a signed body one byte over 32 KiB is too large', async ({ request, marker }) => {
     const event = inquiryEvent(marker);
     const body = padded(event, MAX_BODY_BYTES + 1);
 
@@ -399,10 +412,10 @@ test('the delivery log holds a masked summary that only Fixwell office staff rea
       inquiry_id: id,
     },
   ]);
-  // The first letter of each word of the name, and of the email before the @.
+  // The first letter of each word of the name, of the email before the @ and of its domain.
   expect(log[0].summary).toEqual({
     name: `E*** ${marker.split(' ')[1][0]}*** Q***`,
-    email: 'q***@example.com',
+    email: 'q***@e***.com',
     service: 'plumbing',
   });
   const stored = JSON.stringify(log[0]);
@@ -419,7 +432,7 @@ test('the delivery log holds a masked summary that only Fixwell office staff rea
 // concurrent requests start more of them. So an instance never blocks before its 10th refusal,
 // but which request is the first to be blocked depends on how many there are. That the 11th is,
 // with one instance, is in supabase/functions/_shared/refused-limiter.test.ts.
-test('an address refused too often gets 429, and another address is not affected', async ({
+test('an address refused too often gets 429, but never for a correctly signed delivery', async ({
   request,
   marker,
 }) => {
@@ -445,13 +458,14 @@ test('an address refused too often gets 429, and another address is not affected
   }
   expect(inARow, '429 responses in a row').toBe(40);
 
-  // A good signature does not lift the block.
+  // The count is only of refusals: whoever holds the secret is still let in from there.
   const good = await signedDelivery(bytes(event), { address });
-  await expectAnswer(await post(request, good), 429, tooMany);
-  await expectNothingStored(request, event.id, marker);
+  await expectAccepted(await post(request, good));
+  expect(await inquiriesOf(request, marker)).toHaveLength(1);
 
-  // The same event from another address goes through.
-  await expectAccepted(await send(request, event));
+  // Another address has no refusals of its own.
+  const other = await signedDelivery(bytes(event), { secret: 'not-the-shared-secret' });
+  await expectAnswer(await post(request, other), 401, UNAUTHORIZED);
 });
 
 test('the sender script delivers a fixture and does not print the secret', async ({ request }) => {

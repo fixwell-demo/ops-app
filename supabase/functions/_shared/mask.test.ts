@@ -20,9 +20,13 @@ describe('maskName', () => {
 
 describe('maskEmail', () => {
   it.each([
-    ['avery.pemberton@example.com', 'a***@example.com'],
-    ['a@b@example.com', 'a***@example.com'],
-    ['@example.com', '***@example.com'],
+    ['avery.pemberton@example.com', 'a***@e***.com'],
+    // A family's own domain would give the surname back.
+    ['a@pemberton-family.example', 'a***@p***.example'],
+    ['avery@mail.pemberton.co.uk', 'a***@m***.uk'],
+    ['avery@pemberton', 'a***@p***'],
+    ['a@b@example.com', 'a***@e***.com'],
+    ['@example.com', '***@e***.com'],
     ['avery@', '***'],
     ['avery', '***'],
     ['', '***'],

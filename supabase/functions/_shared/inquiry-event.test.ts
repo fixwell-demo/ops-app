@@ -124,6 +124,22 @@ describe('inquiryCreatedSchema', () => {
     }
   });
 
+  // The contract says "format": "email", which is wider than zod's default.
+  it.each([
+    'a&b@example.com',
+    'a/b@example.com',
+    'a%b@example.com',
+    'a#b@example.com',
+    'a=b@example.com',
+    'user@xn--e1afmkfd.xn--p1ai',
+  ])('accepts the address %s', (email) => {
+    expect(changed((e) => (e.data.email = email))).toBe(true);
+  });
+
+  it.each(['a b@x.com', '<x>@x.com'])('refuses the address %s', (email) => {
+    expect(changed((e) => (e.data.email = email))).toBe(false);
+  });
+
   it.each([
     ['inquiry_id', 0],
     ['inquiry_id', 1.5],
@@ -151,8 +167,34 @@ describe('toInquiryRow', () => {
       customer_name: 'Avery Pemberton',
       customer_email: 'avery@example.com',
       customer_phone: '555-0134',
-      message: 'The kitchen tap drips.',
+      message: 'The kitchen tap drips.\n\nPreferred date: 2027-01-05\nPostcode: NB1 2AB',
     });
+  });
+
+  const tap = 'The kitchen tap drips.';
+  it.each<[string | null | undefined, string | null | undefined, string]>([
+    ['2027-01-05', 'NB1 2AB', `${tap}\n\nPreferred date: 2027-01-05\nPostcode: NB1 2AB`],
+    ['2027-01-05', undefined, `${tap}\n\nPreferred date: 2027-01-05`],
+    [null, 'NB1 2AB', `${tap}\n\nPostcode: NB1 2AB`],
+    [undefined, undefined, tap],
+    [null, null, tap],
+    [null, '  ', tap],
+  ])('with date %j and postcode %j stores the message %j', (date, postcode, message) => {
+    const stored = row((e) => {
+      e.data.preferred_date = date;
+      e.data.postcode = postcode;
+    });
+
+    expect(stored.message).toBe(message);
+  });
+
+  it('keeps the longest message within the 5000 characters of the table', () => {
+    const stored = row((e) => {
+      e.data.message = '\u{1F600}'.repeat(2000);
+      e.data.postcode = 'x'.repeat(16);
+    });
+
+    expect([...stored.message].length).toBeLessThanOrEqual(5000);
   });
 
   it.each([

@@ -33,6 +33,18 @@ describe('createInquirySchema', () => {
     ).toMatchObject({ customerEmail: null, customerPhone: null });
   });
 
+  // The same addresses the browser's email field and the inbound webhook take.
+  it.each(['a&b@example.com', 'a/b@example.com', 'a#b@example.com', 'a=b@example.com'])(
+    'accepts the address %s',
+    (customerEmail) => {
+      expect(accepts({ customerEmail })).toBe(true);
+    },
+  );
+
+  it.each(['a b@x.com', '<x>@x.com'])('refuses the address %s', (customerEmail) => {
+    expect(accepts({ customerEmail })).toBe(false);
+  });
+
   it('keeps to the database bounds', () => {
     expect(accepts({ customerName: 'a'.repeat(200) })).toBe(true);
     expect(accepts({ customerName: 'a'.repeat(201) })).toBe(false);
