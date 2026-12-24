@@ -98,6 +98,31 @@ describe('the draft page', () => {
     expect(html).toContain('>Reject<');
   });
 
+  it('shows the recipient and carries exactly that address in the form', async () => {
+    const html = await detail();
+
+    expect(html).toMatch(/To: (<!-- -->)?marisol@example\.com/);
+    expect(html).toContain(
+      '<input type="hidden" name="expectedToEmail" value="marisol@example.com"/>',
+    );
+  });
+
+  it.each(['manager', 'admin'] as const)('shows a %s where the reply was queued', async (role) => {
+    signedInAs(role);
+    supabase.respond('outbox.select', { data: { to_email: 'queued@example.com' } });
+
+    expect(await detail(approved)).toContain('queued@example.com');
+  });
+
+  it('leaves the outbox out of a dispatcher’s view', async () => {
+    signedInAs('dispatcher');
+
+    const html = await detail(approved);
+
+    expect(html).not.toContain('Queued to');
+    expect(supabase.queries.map((query) => query.table)).not.toContain('outbox');
+  });
+
   it('names a draft from the AI desk as drafted automatically', async () => {
     expect(await detail({ origin: 'ai_desk' })).toContain('Drafted automatically');
   });

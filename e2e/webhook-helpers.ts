@@ -141,16 +141,30 @@ export async function rows(
 export const inquiriesOf = (request: APIRequestContext, marker: string) =>
   rows(request, 'fixwell.manager', 'inquiries', { customer_name: `like.*${marker}*` });
 
-async function deleteInquiries(request: APIRequestContext, filter: Record<string, string>) {
+/**
+ * A delete that row-level security refuses still answers with success, so what is left is read
+ * back. `kept`: the inquiry has a decided draft and is expected to stay.
+ */
+async function deleteInquiries(
+  request: APIRequestContext,
+  filter: Record<string, string>,
+  { kept = false } = {},
+) {
   const response = await request.delete(
     `${localEnv('NEXT_PUBLIC_SUPABASE_URL')}/rest/v1/inquiries`,
     { headers: await sessionOf(request, 'fixwell.manager'), params: filter },
   );
   expect(response.ok(), 'deleting the inquiries of a test').toBe(true);
+  if (kept) return;
+  const left = await rows(request, 'fixwell.manager', 'inquiries', filter);
+  expect(left, 'inquiries of a test left behind').toEqual([]);
 }
 
-export const removeInquiry = (request: APIRequestContext, id: string) =>
-  deleteInquiries(request, { id: `eq.${id}` });
+export const removeInquiry = (
+  request: APIRequestContext,
+  id: string,
+  options?: { kept: boolean },
+) => deleteInquiries(request, { id: `eq.${id}` }, options);
 
 /**
  * A marker for the customer names of one test. The inquiries carrying it are deleted afterwards,

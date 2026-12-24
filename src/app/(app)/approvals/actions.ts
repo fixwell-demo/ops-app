@@ -26,6 +26,13 @@ function refused(message: string): ActionResult | null {
   if (message === 'a rejection needs a note') {
     return invalid({ note: ['Enter why the draft is rejected.'] });
   }
+  if (message === 'recipient changed') {
+    return {
+      ok: false,
+      error:
+        "The customer's email address changed while you were reviewing. Check the new address and approve again.",
+    };
+  }
   if (message.includes('"reply_drafts_final_body_check"')) {
     return invalid({ finalBody: ['Use between 1 and 4000 characters.'] });
   }
@@ -48,6 +55,8 @@ function readDraft(supabase: Client, session: SessionContext, id: string) {
 async function decide(supabase: Client, inquiryId: string, args: DecideArgs) {
   const { data, error } = await supabase.rpc('decide_reply_draft', args);
   if (error) {
+    // Show the new address before the approver tries again.
+    if (error.message === 'recipient changed') revalidatePath(`/approvals/${args.p_draft_id}`);
     const answer = error.code === '23514' ? refused(error.message) : null;
     return answer ?? failed('Deciding a draft', error);
   }
@@ -79,6 +88,7 @@ export async function approveDraft(
     p_decision: 'approved',
     p_final_body: finalTextToSend(input.data.finalBody, draft.data.body),
     p_decision_note: input.data.note,
+    p_expected_to_email: input.data.expectedToEmail,
   });
 }
 

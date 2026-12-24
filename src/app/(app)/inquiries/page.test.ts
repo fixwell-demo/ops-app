@@ -69,3 +69,43 @@ describe('the Reply block of the inquiry page', () => {
     expect(await render('new')).not.toContain('>Reply</h2>');
   });
 });
+
+describe('deleting from the inquiry page', () => {
+  const KEPT = 'This inquiry has a decided reply and is kept as a record.';
+  const draft = (status: string) => ({
+    id: 'draft-1',
+    origin: 'fixture',
+    status,
+    created_at: row.created_at,
+  });
+
+  it.each(['approved', 'rejected'])(
+    'is replaced by a sentence when a draft is %s',
+    async (status) => {
+      supabase.respond('reply_drafts.select', { data: [draft(status)] });
+
+      const html = await render('new');
+
+      expect(html).toContain(KEPT);
+      expect(html).not.toContain('Delete inquiry');
+    },
+  );
+
+  it('is offered while the draft is pending', async () => {
+    supabase.respond('reply_drafts.select', { data: [draft('pending')] });
+
+    const html = await render('new');
+
+    expect(html).toContain('Delete inquiry');
+    expect(html).not.toContain(KEPT);
+  });
+
+  it('says nothing to a role that cannot delete', async () => {
+    supabase = fakeSupabase('dispatcher');
+    vi.mocked(createClient).mockResolvedValue(supabase.client);
+    supabase.respond('jobs.select', { data: [] });
+    supabase.respond('reply_drafts.select', { data: [draft('approved')] });
+
+    expect(await render('new')).not.toContain(KEPT);
+  });
+});

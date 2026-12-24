@@ -3,7 +3,12 @@ import { approveSchema, finalTextToSend, rejectSchema, viewSchema } from './sche
 
 const ID = '11111111-3333-4000-8000-000000000001';
 const approve = (fields: Record<string, unknown>) =>
-  approveSchema.safeParse({ id: ID, finalBody: 'Hello', ...fields });
+  approveSchema.safeParse({
+    id: ID,
+    finalBody: 'Hello',
+    expectedToEmail: 'avery@example.com',
+    ...fields,
+  });
 const reject = (fields: Record<string, unknown>) => rejectSchema.safeParse({ id: ID, ...fields });
 
 describe('approveSchema', () => {
@@ -12,6 +17,7 @@ describe('approveSchema', () => {
       id: ID,
       finalBody: 'One\nTwo',
       note: 'a\nb',
+      expectedToEmail: 'avery@example.com',
     });
   });
 
@@ -36,6 +42,16 @@ describe('approveSchema', () => {
     expect(approve({ note: 'n'.repeat(1001) }).success).toBe(false);
     expect(approve({ note: '  ' }).data?.note).toBeUndefined();
     expect(approve({}).data?.note).toBeUndefined();
+  });
+
+  it('needs the address that was shown, of 1 to 320 characters', () => {
+    expect(approve({ expectedToEmail: undefined }).success).toBe(false);
+    expect(approve({ expectedToEmail: '  ' }).success).toBe(false);
+    expect(approve({ expectedToEmail: 'a'.repeat(320) }).success).toBe(true);
+    expect(approve({ expectedToEmail: 'a'.repeat(321) }).success).toBe(false);
+    expect(approve({ expectedToEmail: ' a@example.com ' }).data?.expectedToEmail).toBe(
+      'a@example.com',
+    );
   });
 
   it('refuses an id that is not a uuid', () => {

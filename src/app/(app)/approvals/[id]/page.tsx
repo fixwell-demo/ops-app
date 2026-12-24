@@ -35,6 +35,18 @@ export default async function DraftPage({ params }: { params: Promise<{ id: stri
   const inquiry = draft.inquiries;
   const pending = draft.status === 'pending';
   const canDecide = pending && can(role, 'draft:decide');
+  // The outbox is readable by those who decide.
+  let queuedTo: string | undefined;
+  if (draft.status === 'approved' && can(role, 'draft:decide')) {
+    const outbox = await supabase
+      .from('outbox')
+      .select('to_email')
+      .eq('draft_id', draft.id)
+      .eq('company_id', companyId)
+      .maybeSingle();
+    if (outbox.error) throw new Error(`Reading the outbox failed: ${outbox.error.code}`);
+    queuedTo = outbox.data?.to_email;
+  }
 
   return (
     <>
@@ -75,7 +87,7 @@ export default async function DraftPage({ params }: { params: Promise<{ id: stri
                       This draft is longer than 4000 characters. Shorten it before approving.
                     </p>
                   )}
-                  <ApproveForm id={draft.id} draft={draft.body} />
+                  <ApproveForm id={draft.id} draft={draft.body} toEmail={inquiry.customer_email} />
                 </>
               )}
             </Card>
@@ -94,6 +106,7 @@ export default async function DraftPage({ params }: { params: Promise<{ id: stri
                 ['Decided by', draft.memberships?.display_name ?? 'a former member'],
                 // Set together with the decision.
                 ['Decided at', draft.decided_at && formatDateTime(draft.decided_at)],
+                ...(queuedTo ? [['Queued to', queuedTo] satisfies [string, string]] : []),
                 ...(draft.decision_note
                   ? [['Note', draft.decision_note] satisfies [string, string]]
                   : []),

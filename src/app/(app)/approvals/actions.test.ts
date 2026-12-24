@@ -40,7 +40,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const approval = { id: ID, finalBody: BODY.replaceAll('\n', '\r\n'), note: '' };
+const SHOWN = 'Avery.Old@example.com';
+const approval = {
+  id: ID,
+  finalBody: BODY.replaceAll('\n', '\r\n'),
+  note: '',
+  expectedToEmail: SHOWN,
+};
 const rejection = { id: ID, note: 'Out of date.' };
 
 describe.each([
@@ -155,12 +161,33 @@ describe('approveDraft', () => {
         p_decision: 'approved',
         p_final_body: undefined,
         p_decision_note: undefined,
+        p_expected_to_email: SHOWN,
       },
     });
   });
 
+  it('takes the address from the form alone, never from the inquiry', async () => {
+    await call(approval);
+
+    expect(supabase.queries.map((query) => query.table)).toEqual(['reply_drafts']);
+  });
+
+  it('explains a changed address and shows the draft page anew', async () => {
+    supabase.respondRpc('decide_reply_draft', {
+      error: { code: '23514', message: 'recipient changed' },
+    });
+
+    expect(await approveDraft(null, formData(approval))).toEqual({
+      ok: false,
+      error:
+        "The customer's email address changed while you were reviewing. Check the new address and approve again.",
+    });
+    expect(vi.mocked(revalidatePath).mock.calls).toEqual([[`/approvals/${ID}`]]);
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
   it('sends an edited text and the note, with single line breaks', async () => {
-    const sent = await call({ id: ID, finalBody: 'Hello,\r\nMonday.', note: 'Moved.' });
+    const sent = await call({ ...approval, finalBody: 'Hello,\r\nMonday.', note: 'Moved.' });
 
     expect(sent.args).toMatchObject({
       p_final_body: 'Hello,\nMonday.',

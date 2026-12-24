@@ -6,7 +6,9 @@ import { FormMessage } from '@/components/ui/form-message';
 import { useFormAction } from '@/components/ui/use-form-action';
 import { approveDraft } from './actions';
 
-export function ApproveForm({ id, draft }: { id: string; draft: string }) {
+type ApproveFormProps = { id: string; draft: string; toEmail: string };
+
+export function ApproveForm({ id, draft, toEmail }: ApproveFormProps) {
   const { failure, pending, formProps } = useFormAction(approveDraft);
   const errors = failure?.fieldErrors;
 
@@ -14,6 +16,8 @@ export function ApproveForm({ id, draft }: { id: string; draft: string }) {
     <form {...formProps} className="mt-4 space-y-4">
       <FormMessage error={failure?.error} />
       <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="expectedToEmail" value={toEmail} />
+      <p className="wrap-anywhere">To: {toEmail}</p>
       <Field
         label="Reply to send"
         name="finalBody"

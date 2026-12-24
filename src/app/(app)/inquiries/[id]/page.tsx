@@ -52,6 +52,8 @@ export default async function InquiryPage({ params }: { params: Promise<{ id: st
   if (!inquiry.data) notFound();
   const row = inquiry.data;
   const replies = drafts?.data ?? [];
+  // The database keeps an inquiry whose reply was approved or rejected.
+  const kept = replies.some((draft) => draft.status !== 'pending');
 
   return (
     <>
@@ -126,14 +128,19 @@ export default async function InquiryPage({ params }: { params: Promise<{ id: st
             />
           </Card>
         )}
-        {can(role, 'inquiry:delete') && (
-          <ConfirmDelete
-            action={deleteInquiry}
-            id={row.id}
-            label="Delete inquiry"
-            warning="The inquiry is removed for good. Jobs created from it stay."
-          />
-        )}
+        {can(role, 'inquiry:delete') &&
+          (kept ? (
+            <p className="text-sm text-slate-700">
+              This inquiry has a decided reply and is kept as a record.
+            </p>
+          ) : (
+            <ConfirmDelete
+              action={deleteInquiry}
+              id={row.id}
+              label="Delete inquiry"
+              warning="The inquiry is removed for good. Jobs created from it stay."
+            />
+          ))}
       </div>
     </>
   );

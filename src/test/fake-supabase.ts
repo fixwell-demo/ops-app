@@ -64,7 +64,10 @@ export function fakeSupabase(role: Role | null) {
         query.filters[column] = value;
         return builder;
       },
-      neq: () => builder,
+      neq: (column: string, value: unknown) => {
+        query.filters[`${column}.neq`] = value;
+        return builder;
+      },
       order: () => builder,
       limit: () => builder,
       single: async () => settle(),

@@ -3,6 +3,7 @@ import { z } from 'zod';
 // The bounds are the checks of the database.
 export const FINAL_BODY_MAX = 4000;
 export const NOTE_MAX = 1000;
+const EMAIL_MAX = 320;
 
 /** The database counts characters; `length` counts UTF-16 units. */
 export const characters = (value: string) => [...value].length;
@@ -25,6 +26,12 @@ export const approveSchema = z.object({
   note: textUpTo(NOTE_MAX)
     .optional()
     .transform((value) => value || undefined),
+  // The address the approver was shown; the database refuses if it is no longer the inquiry's.
+  expectedToEmail: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((value) => characters(value) <= EMAIL_MAX),
 });
 
 export const rejectSchema = z.object({
