@@ -1,0 +1,12 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-accent: var(--color-teal-800);
+}
+
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}

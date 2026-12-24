@@ -1,0 +1,12 @@
+# Dot directories hold tool output and local files; workflows are still checked.
+.*/
+!.github/
+
+*.md
+showcase.yml
+package-lock.json
+next-env.d.ts
+out/
+coverage/
+playwright-report/
+test-results/
