@@ -25,6 +25,12 @@ test('the home page is served with the security headers', async ({ page }) => {
   expect(headers).not.toHaveProperty('x-powered-by');
 });
 
+test('a prefetched document still gets the policy', async ({ request }) => {
+  const response = await request.get('/', { headers: { purpose: 'prefetch' } });
+
+  expect(response.headers()['content-security-policy']).toContain("'nonce-");
+});
+
 test('scripts run under the policy without errors', async ({ page }) => {
   const errors: string[] = [];
   page.on('console', (message) => {

@@ -11,7 +11,7 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
-  // Stop `next dev` from writing AGENTS.md into the repository; Dependabot handles upgrades.
+  // Keep the Next CLI from writing extra files into the repository.
   agentRules: false,
   experimental: { agentUpgrade: false },
   async headers() {
