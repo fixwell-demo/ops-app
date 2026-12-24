@@ -5,7 +5,20 @@ import { can, ROLE_LABELS } from '@/lib/auth/permissions';
 import { requireSession, type SessionContext } from '@/lib/auth/session';
 import { AuthUnavailableNotice } from '@/components/auth-unavailable';
 import { AuthUnavailableError } from '@/lib/supabase/auth-fetch';
+import { createClient } from '@/lib/supabase/server';
 import { signOut } from './actions';
+
+/** Undefined when it cannot be counted: a number missing from the menu must not take the pages down. */
+async function countPendingDrafts(companyId: string): Promise<number | undefined> {
+  const supabase = await createClient();
+  const { count, error } = await supabase
+    .from('reply_drafts')
+    .select('id', { count: 'exact', head: true })
+    .eq('company_id', companyId)
+    .eq('status', 'pending');
+  if (error) console.error('Counting pending drafts failed:', error.code || 'unknown error');
+  return count ?? undefined;
+}
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   let session: SessionContext;
@@ -20,11 +33,15 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       </main>
     );
   }
-  const { companyName, displayName, role } = session;
+  const { companyId, companyName, displayName, role } = session;
 
   const items: NavItem[] = [];
   if (can(role, 'board:read')) items.push({ href: '/board', label: 'Board' });
   if (can(role, 'inquiry:read')) items.push({ href: '/inquiries', label: 'Inquiries' });
+  if (can(role, 'draft:read')) {
+    const pending = await countPendingDrafts(companyId);
+    items.push({ href: '/approvals', label: 'Approvals', pending });
+  }
   if (can(role, 'job:read')) {
     items.push({ href: '/jobs', label: role === 'technician' ? 'My jobs' : 'Jobs' });
   }

@@ -40,6 +40,29 @@ function refusedJob(message: string): ActionResult | null {
   return null;
 }
 
+/** Why a delete matched no row: the inquiry is gone, or it is kept for its decided reply. */
+async function notDeleted(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  id: string,
+  companyId: string,
+): Promise<ActionResult> {
+  const [inquiry, decided] = await Promise.all([
+    supabase.from('inquiries').select('id').eq('id', id).eq('company_id', companyId).maybeSingle(),
+    supabase
+      .from('reply_drafts')
+      .select('id')
+      .eq('inquiry_id', id)
+      .eq('company_id', companyId)
+      .neq('status', 'pending')
+      .limit(1)
+      .maybeSingle(),
+  ]);
+  const error = inquiry.error ?? decided.error;
+  if (error) return failed('Reading an inquiry that was not deleted', error);
+  if (!inquiry.data || !decided.data) return NOT_FOUND;
+  return { ok: false, error: 'This inquiry has a decided reply and cannot be deleted.' };
+}
+
 function revalidateInquiry(id: string): void {
   revalidatePath('/inquiries');
   revalidatePath(`/inquiries/${id}`);
@@ -121,7 +144,7 @@ export async function deleteInquiry(
     .eq('company_id', session.companyId)
     .select('id');
   if (error) return failed('Deleting an inquiry', error);
-  if (!data?.length) return NOT_FOUND;
+  if (!data?.length) return notDeleted(supabase, input.data.id, session.companyId);
 
   revalidateInquiry(input.data.id);
   // Its jobs stay, without the link.

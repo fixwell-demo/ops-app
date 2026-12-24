@@ -3,7 +3,7 @@ import { publicEnv } from '@/lib/env';
 import { buildCsp } from '@/lib/security/csp';
 import { carryOver, updateSession } from '@/lib/supabase/proxy';
 
-const PROTECTED_PATHS = ['/board', '/inquiries', '/jobs'];
+const PROTECTED_PATHS = ['/approvals', '/board', '/inquiries', '/jobs'];
 
 const isProtected = (pathname: string) =>
   PROTECTED_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));

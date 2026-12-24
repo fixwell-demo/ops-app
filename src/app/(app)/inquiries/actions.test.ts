@@ -255,3 +255,45 @@ describe('createJobFromInquiry', () => {
     expect(JSON.stringify(log.mock.calls)).not.toContain(error.message);
   });
 });
+
+describe('deleteInquiry of an inquiry with a decided reply', () => {
+  const KEPT = { ok: false, error: 'This inquiry has a decided reply and cannot be deleted.' };
+  const run = () => deleteInquiry(null, formData({ id: ID }));
+
+  beforeEach(() => {
+    supabase.respond('inquiries.delete', { data: [] });
+    supabase.respond('inquiries.select', { data: { id: ID } });
+    supabase.respond('reply_drafts.select', { data: { id: 'draft-1' } });
+  });
+
+  it('says why it stays', async () => {
+    expect(await run()).toEqual(KEPT);
+    expect(supabase.queries.slice(1).map(({ table, filters }) => ({ table, filters }))).toEqual([
+      { table: 'inquiries', filters: { id: ID, company_id: COMPANY_ID } },
+      {
+        table: 'reply_drafts',
+        filters: { inquiry_id: ID, company_id: COMPANY_ID, 'status.neq': 'pending' },
+      },
+    ]);
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it.each(['inquiries.select', 'reply_drafts.select'] as const)(
+    'answers Not found when %s finds nothing',
+    async (key) => {
+      supabase.respond(key, { data: null });
+
+      expect(await run()).toEqual(NOT_FOUND);
+    },
+  );
+
+  it.each(['inquiries.select', 'reply_drafts.select'] as const)(
+    'reports a failure of %s',
+    async (key) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      supabase.respond(key, { error: { code: 'XX000', message: 'no' } });
+
+      expect(await run()).toEqual(FAILED);
+    },
+  );
+});

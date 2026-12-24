@@ -39,6 +39,22 @@ export function formatDateTime(instant: string): string {
   return DATE_TIME.format(new Date(instant));
 }
 
+const UNITS = [
+  ['day', DAY],
+  ['hour', 60 * 60 * 1000],
+  ['minute', 60 * 1000],
+] as const;
+
+/** How long ago an instant was, in its largest whole unit. */
+export function formatAge(instant: string, now = Date.now()): string {
+  const elapsed = now - new Date(instant).getTime();
+  for (const [unit, length] of UNITS) {
+    const count = Math.floor(elapsed / length);
+    if (count >= 1) return `${count} ${unit}${count === 1 ? '' : 's'}`;
+  }
+  return 'less than a minute';
+}
+
 /** The wall clock in the company's zone at an instant, written as if it were UTC. */
 function wallClock(instant: number): number {
   const parts = Object.fromEntries(

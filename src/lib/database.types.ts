@@ -135,6 +135,64 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"outbox": {
+                  Row: {
+                    "body": string,"company_id": string,"created_at": string,"draft_id": string,"id": string,"status": string,"to_email": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "body": string,"company_id": string,"created_at"?: string,"draft_id": string,"id"?: string,"status"?: string,"to_email": string
+                  }
+                  Update: {
+                    "body"?: string,"company_id"?: string,"created_at"?: string,"draft_id"?: string,"id"?: string,"status"?: string,"to_email"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "outbox_company_id_draft_id_fkey"
+      columns: ["company_id","draft_id"]
+isOneToOne: false
+      referencedRelation: "reply_drafts"
+      referencedColumns: ["company_id","id"]
+    },{
+      foreignKeyName: "outbox_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"reply_drafts": {
+                  Row: {
+                    "body": string,"company_id": string,"created_at": string,"decided_at": string | null,"decided_by": string | null,"decision_note": string | null,"external_id": string | null,"final_body": string | null,"id": string,"inquiry_id": string,"origin": Database["public"]['Enums']["draft_origin"],"status": Database["public"]['Enums']["draft_status"]
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "body": string,"company_id": string,"created_at"?: string,"decided_at"?: string | null,"decided_by"?: string | null,"decision_note"?: string | null,"external_id"?: string | null,"final_body"?: string | null,"id"?: string,"inquiry_id": string,"origin": Database["public"]['Enums']["draft_origin"],"status"?: Database["public"]['Enums']["draft_status"]
+                  }
+                  Update: {
+                    "body"?: string,"company_id"?: string,"created_at"?: string,"decided_at"?: string | null,"decided_by"?: string | null,"decision_note"?: string | null,"external_id"?: string | null,"final_body"?: string | null,"id"?: string,"inquiry_id"?: string,"origin"?: Database["public"]['Enums']["draft_origin"],"status"?: Database["public"]['Enums']["draft_status"]
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "reply_drafts_company_id_decided_by_fkey"
+      columns: ["company_id","decided_by"]
+isOneToOne: false
+      referencedRelation: "memberships"
+      referencedColumns: ["company_id","user_id"]
+    },{
+      foreignKeyName: "reply_drafts_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "reply_drafts_company_id_inquiry_id_fkey"
+      columns: ["company_id","inquiry_id"]
+isOneToOne: false
+      referencedRelation: "inquiries"
+      referencedColumns: ["company_id","id"]
+    }
+                  ]
                 }
           }
           Views: {
@@ -144,6 +202,9 @@ isOneToOne: false
             "create_job_from_inquiry":
 { Args: { "p_address": string,"p_inquiry_id": string,"p_scheduled_for"?: string,"p_title": string }; Returns: string
                            },
+"decide_reply_draft":
+{ Args: { "p_decision": Database["public"]['Enums']["draft_status"],"p_decision_note"?: string,"p_draft_id": string,"p_expected_to_email"?: string,"p_final_body"?: string }; Returns: Database["public"]['Enums']["draft_status"]
+                           },
 "ingest_inquiry_event":
 { Args: { "p_company_slug": string,"p_event_id": string,"p_inquiry": Json,"p_source": string,"p_summary": Json,"p_type": string }; Returns: {
               "duplicate": boolean,"inquiry_id": string
@@ -151,7 +212,7 @@ isOneToOne: false
                            }
           }
           Enums: {
-            "inquiry_source": "form"|"email"|"voice"|"phone","inquiry_status": "new"|"in_review"|"converted"|"closed","job_status": "scheduled"|"assigned"|"in_progress"|"done"|"cancelled","member_role": "admin"|"manager"|"dispatcher"|"technician","service_type": "plumbing"|"electrical"|"cleaning"|"appliance_repair"|"other"
+            "draft_origin": "fixture"|"ai_desk","draft_status": "pending"|"approved"|"rejected","inquiry_source": "form"|"email"|"voice"|"phone","inquiry_status": "new"|"in_review"|"converted"|"closed","job_status": "scheduled"|"assigned"|"in_progress"|"done"|"cancelled","member_role": "admin"|"manager"|"dispatcher"|"technician","service_type": "plumbing"|"electrical"|"cleaning"|"appliance_repair"|"other"
           }
           CompositeTypes: {
             [_ in never]: never
@@ -271,7 +332,7 @@ export const Constants = {
           }
         },"public": {
           Enums: {
-            "inquiry_source": ["form", "email", "voice", "phone"],"inquiry_status": ["new", "in_review", "converted", "closed"],"job_status": ["scheduled", "assigned", "in_progress", "done", "cancelled"],"member_role": ["admin", "manager", "dispatcher", "technician"],"service_type": ["plumbing", "electrical", "cleaning", "appliance_repair", "other"]
+            "draft_origin": ["fixture", "ai_desk"],"draft_status": ["pending", "approved", "rejected"],"inquiry_source": ["form", "email", "voice", "phone"],"inquiry_status": ["new", "in_review", "converted", "closed"],"job_status": ["scheduled", "assigned", "in_progress", "done", "cancelled"],"member_role": ["admin", "manager", "dispatcher", "technician"],"service_type": ["plumbing", "electrical", "cleaning", "appliance_repair", "other"]
           }
         }
 } as const

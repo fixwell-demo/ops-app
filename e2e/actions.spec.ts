@@ -5,6 +5,7 @@ import {
   createInquiry,
   createJob,
   expectScreen,
+  replay,
   signInAs,
   uniqueMarker,
 } from './helpers';
@@ -17,21 +18,6 @@ async function captureDelete(page: Page, what: 'inquiry' | 'job'): Promise<Reque
   const posted = page.waitForRequest((request) => request.method() === 'POST');
   await confirmDelete(page, what);
   return posted;
-}
-
-/** Sends a captured action call with the cookies of another page's visitor. */
-async function replay(page: Page, request: Request) {
-  const headers = Object.fromEntries(
-    Object.entries(await request.allHeaders()).filter(
-      ([name]) => !name.startsWith(':') && !['cookie', 'content-length', 'host'].includes(name),
-    ),
-  );
-  expect(headers).toHaveProperty('next-action');
-  return page.context().request.post(request.url(), {
-    headers,
-    data: request.postDataBuffer()!,
-    maxRedirects: 0,
-  });
 }
 
 for (const [what, a] of [

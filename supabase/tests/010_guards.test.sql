@@ -1,6 +1,6 @@
 -- Schema-wide rules, so that a table or view added later cannot silently skip them.
 begin;
-select plan(40);
+select plan(50);
 select tests.create_fixture();
 
 create function pg_temp.tables_without_rls() returns setof text language sql as $$
@@ -39,14 +39,30 @@ create function pg_temp.public_functions() returns setof pg_proc language sql as
                     where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
 $$;
 
--- One exemption, by signature so that an overload is still reported: ingest_inquiry_event is in
+-- Security definer functions that signed-in users may call, by signature. Each one has to
+-- authorise the caller itself, because row-level security does not apply inside it.
+--   decide_reply_draft: it is the only write path for decisions and the outbox, so no API role
+--   holds a write grant on those tables; it answers only admins and managers of the company
+--   that owns the draft (110_reply_drafts).
+create function pg_temp.definer_functions_for_signed_in() returns setof text
+language sql as $$
+  values ('public.decide_reply_draft(uuid,public.draft_status,text,text,text)')
+$$;
+
+-- Exemptions are by signature, so that an overload is still reported. ingest_inquiry_event is in
 -- public because the API exposes only that schema, and is security definer so that the service
--- role needs no right to write the delivery log. The next guard limits who may call it.
+-- role needs no right to write the delivery log. The next guard limits who may call both kinds.
 create function pg_temp.functions_bypassing_rls() returns setof text language sql as $$
-  select proname::text from pg_temp.public_functions()
-  where prosecdef
-    and oid is distinct from
-      to_regprocedure('public.ingest_inquiry_event(text,uuid,text,text,jsonb,jsonb)')::oid
+  select p.proname::text from pg_temp.public_functions() p
+  where p.prosecdef
+    and not exists (
+      select 1
+      from (
+        select pg_temp.definer_functions_for_signed_in()
+        union all
+        select 'public.ingest_inquiry_event(text,uuid,text,text,jsonb,jsonb)'
+      ) exempt(signature)
+      where to_regprocedure(exempt.signature)::oid = p.oid)
 $$;
 
 -- Such a function ignores row-level security, so execute is its only gate. Grantee 0 is PUBLIC.
@@ -56,6 +72,20 @@ language sql as $$
   cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
   where p.prosecdef
     and a.grantee not in (p.proowner, 'service_role'::regrole)
+    and not (
+      a.grantee = 'authenticated'::regrole
+      and exists (
+        select 1 from pg_temp.definer_functions_for_signed_in() allowed(signature)
+        where to_regprocedure(allowed.signature)::oid = p.oid))
+$$;
+
+-- An allow-listed function that is missing, or could be tricked by the caller's search_path.
+create function pg_temp.unsafe_definer_functions_for_signed_in() returns setof text
+language sql as $$
+  select allowed.signature
+  from pg_temp.definer_functions_for_signed_in() allowed(signature)
+  left join pg_proc p on p.oid = to_regprocedure(allowed.signature)::oid
+  where not coalesce(p.proconfig @> array['search_path=""'], false)
 $$;
 
 create function pg_temp.functions_with_search_path() returns setof text language sql as $$
@@ -69,7 +99,8 @@ create function pg_temp.functions_open_to_anon() returns setof text language sql
 $$;
 
 select has_table('public'::name, t::name, 'table public.' || t || ' exists')
-from unnest(array['companies', 'memberships', 'inquiries', 'jobs', 'inbound_events']) t;
+from unnest(array['companies', 'memberships', 'inquiries', 'jobs', 'inbound_events',
+  'reply_drafts', 'outbox']) t;
 
 select is_empty('select pg_temp.tables_without_rls()',
   'every table in schema public has row-level security enabled');
@@ -87,7 +118,10 @@ select is_empty(
 select is_empty('select pg_temp.functions_bypassing_rls()',
   'every function in schema public runs with the rights of its caller, bar the named exemption');
 select is_empty('select pg_temp.definer_functions_beyond_service_role()',
-  'every security definer function in schema public is executable by the service role only');
+  'every security definer function in schema public is executable by the service role only, '
+    || 'bar signed-in users on the allow-listed ones');
+select is_empty('select pg_temp.unsafe_definer_functions_for_signed_in()',
+  'every allow-listed security definer function exists and has an empty search_path');
 select is_empty('select pg_temp.functions_with_search_path()',
   'every function in schema public has an empty search_path');
 select is_empty('select pg_temp.functions_open_to_anon()',
@@ -122,6 +156,17 @@ select table_privs_are('public', 'inbound_events', r, array['SELECT'],
   'the ' || r || ' role may only select inbound_events')
 from unnest(array['authenticated', 'service_role']) r;
 
+-- Drafts and the outbox are written by database functions alone.
+select table_privs_are('public', t, r, array['SELECT'],
+  'the ' || r || ' role may only select ' || t)
+from unnest(array['reply_drafts', 'outbox']) t,
+     unnest(array['authenticated', 'service_role']) r;
+select is_empty(
+  $$ select t || ' ' || r from unnest(array['reply_drafts', 'outbox']) t,
+       unnest(array['authenticated', 'service_role']) r
+     where has_any_column_privilege(r, 'public.' || t, 'insert, update') $$,
+  'no API role may write even a single column of a draft or an outbox row');
+
 -- Helper functions of the policies.
 select has_function('private', 'my_company_ids', array[]::text[],
   'private.my_company_ids() exists');
@@ -155,6 +200,11 @@ create view public.guard_probe_view as select id from public.guard_probe;
 create function public.guard_probe_function() returns int
   language sql security definer as 'select 1';
 grant execute on function public.guard_probe_function() to anon;
+create function public.guard_probe_signed_in() returns int
+  language sql security definer set search_path = '' as 'select 1';
+grant execute on function public.guard_probe_signed_in() to authenticated;
+grant execute on function
+  public.decide_reply_draft(uuid, public.draft_status, text, text, text) to anon;
 
 select ok('guard_probe' in (select pg_temp.tables_without_rls()),
   'the guard reports a new table without row-level security');
@@ -172,6 +222,11 @@ select ok('guard_probe_function' in (select pg_temp.functions_with_search_path()
   'the guard reports a new function without an empty search_path');
 select ok('guard_probe_function' in (select pg_temp.functions_open_to_anon()),
   'the guard reports a new function that an anonymous visitor may execute');
+
+select ok('guard_probe_signed_in' in (select pg_temp.definer_functions_beyond_service_role()),
+  'the guard reports a security definer function for signed-in users that is not allow-listed');
+select ok('decide_reply_draft' in (select pg_temp.definer_functions_beyond_service_role()),
+  'the guard still reports an allow-listed function that another role may execute');
 
 select * from finish();
 rollback;

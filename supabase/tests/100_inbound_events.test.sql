@@ -1,12 +1,13 @@
--- ingest_inquiry_event: one inbound event becomes one inquiry of one company, however often it
--- is delivered, and inbound_events records it for the office of that company.
+-- ingest_inquiry_event: one inbound event becomes one inquiry of one company with one sample
+-- reply waiting for a decision, however often it is delivered, and inbound_events records it
+-- for the office of that company.
 begin;
-select plan(115);
+select plan(134);
 select tests.create_fixture();
 
 create temp table event (key text primary key, id uuid not null default gen_random_uuid());
 insert into event (key) values ('first'), ('second'), ('company b'), ('refused'),
-  ('no phone key'), ('null phone');
+  ('no phone key'), ('null phone'), ('atomic'), ('ampersand'), ('punycode');
 
 create function pg_temp.event(label text) returns uuid language sql as $$
   select id from event where key = label
@@ -86,11 +87,12 @@ begin
   return result;
 end $$;
 
--- How many events and inquiries there are, as the owner sees them.
+-- How many events, inquiries and drafts there are, as the owner sees them.
 create function pg_temp.totals() returns text language sql as $$
-  select format('events: %s, inquiries: %s',
+  select format('events: %s, inquiries: %s, drafts: %s',
     (select count(*) from public.inbound_events),
-    (select count(*) from public.inquiries))
+    (select count(*) from public.inquiries),
+    (select count(*) from public.reply_drafts))
 $$;
 
 -- The table and the function
@@ -169,12 +171,19 @@ select results_eq(
   $$ values (pg_temp.event('first'), tests.company('a'), 'inquiry.created', 'website',
        pg_temp.first_inquiry(), pg_temp.summary(), true) $$,
   'it records one event linked to that inquiry, with the summary as given');
+select results_eq(
+  $$ select company_id, origin::text, status::text, external_id, final_body, body
+     from public.reply_drafts where inquiry_id = pg_temp.first_inquiry() $$,
+  $$ values (tests.company('a'), 'fixture', 'pending', null::uuid, null::text,
+       private.sample_reply('appliance_repair', 'Jamie Fixture', 'Test Company A')) $$,
+  'it gives that inquiry exactly one pending sample draft, built from the template');
 
 -- The same event again
 create temp table after_first as
 select pg_temp.totals() as totals,
   tests.snapshot('public.inquiries') as inquiries,
-  tests.snapshot('public.inbound_events') as events;
+  tests.snapshot('public.inbound_events') as events,
+  tests.snapshot('public.reply_drafts') as drafts;
 
 select is(
   pg_temp.as_server(format(
@@ -191,6 +200,8 @@ select is(tests.snapshot('public.inquiries'), (select inquiries from after_first
   'a duplicate leaves the stored inquiry unchanged');
 select is(tests.snapshot('public.inbound_events'), (select events from after_first),
   'a duplicate leaves the recorded event unchanged');
+select is(tests.snapshot('public.reply_drafts'), (select drafts from after_first),
+  'a duplicate adds no draft');
 
 -- The same event id for another company
 select is(
@@ -206,6 +217,8 @@ select is(tests.snapshot('public.inquiries'), (select inquiries from after_first
   'the refused delivery leaves every inquiry unchanged');
 select is(tests.snapshot('public.inbound_events'), (select events from after_first),
   'the refused delivery leaves the original event unchanged');
+select is(tests.snapshot('public.reply_drafts'), (select drafts from after_first),
+  'the refused delivery writes no draft');
 select is(
   pg_temp.as_server(pg_temp.call(pg_temp.event('first'))),
   jsonb_build_array(
@@ -225,6 +238,11 @@ select is(
   (select count(*)::int from public.inquiries
    where company_id = tests.company('a') and customer_name = 'Jamie Fixture'),
   2, 'there are now two inquiries from the two events');
+select is(
+  (select count(*)::int from public.reply_drafts
+   where inquiry_id = (select (result -> 0 ->> 'inquiry_id')::uuid from second_call)
+     and status = 'pending'),
+  1, 'the second inquiry has its own pending draft');
 
 -- Refused input: nothing is written, not even the event
 create temp table before_invalid as select pg_temp.totals() as totals;
@@ -243,8 +261,19 @@ from (values
   ('an unknown inquiry source', '{"source": "website"}', '22P02'),
   ('a name of 201 characters', jsonb_build_object('customer_name', repeat('x', 201)), '23514'),
   ('a message of 5001 characters', jsonb_build_object('message', repeat('x', 5001)), '23514'),
-  ('a missing name', '{"customer_name": null}', '23502')
+  ('a missing name', '{"customer_name": null}', '23502'),
+  ('a list of addresses',
+   '{"customer_email": "a@example.com,b@example.com"}', '23514'),
+  ('an address with a line break',
+   jsonb_build_object('customer_email', E'a@example.com\r\nBcc: b@example.com'), '23514'),
+  ('an address with a space', '{"customer_email": "a b@example.com"}', '23514')
 ) v(label, change, code);
+select throws_ok(
+  pg_temp.call(pg_temp.event('refused'),
+    pg_temp.payload('{"customer_email": "a@example.com, b@example.com"}')),
+  '23514',
+  'new row for relation "inquiries" violates check constraint "inquiries_customer_email_shape"',
+  'a refused address is a check violation, which the webhook answers as an invalid payload');
 select is(
   pg_temp.as_server(pg_temp.call(pg_temp.event('refused'), summary => v.summary)),
   to_jsonb('error ' || v.code), v.label || ' is refused')
@@ -258,6 +287,40 @@ select is(pg_temp.totals(), (select totals from before_invalid),
 select is(
   pg_temp.as_server(pg_temp.call(pg_temp.event('refused'))) -> 0 -> 'duplicate',
   'false'::jsonb, 'the event id of a refused delivery can be used again');
+
+select is(
+  pg_temp.as_server(pg_temp.call(pg_temp.event(v.key),
+    pg_temp.payload(jsonb_build_object('customer_email', v.email)))) -> 0 -> 'duplicate',
+  'false'::jsonb, 'a delivery from ' || v.email || ' is accepted')
+from (values ('ampersand', 'a&b@example.com'), ('punycode', 'user@xn--e1afmkfd.xn--p1ai'))
+  v(key, email);
+
+-- The event, the inquiry and the draft are one transaction. No input can make the draft step
+-- fail: the template gives a text of 1 to 599 characters for any names (110_reply_drafts), the
+-- inquiry is new and so has no pending draft, and the company and inquiry are those just used.
+-- So the failure is forced, with a trigger that lasts no longer than this transaction.
+create function pg_temp.refuse_draft() returns trigger language plpgsql as $$
+begin
+  raise exception 'the draft cannot be written';
+end $$;
+create trigger refuse_draft before insert on public.reply_drafts
+  for each row execute function pg_temp.refuse_draft();
+create temp table before_atomic as select pg_temp.totals() as totals;
+select is(
+  pg_temp.as_server(pg_temp.call(pg_temp.event('atomic'),
+    pg_temp.payload('{"customer_name": "Atomic Fixture"}'))),
+  to_jsonb('error P0001'::text), 'a failure of the draft step reaches the caller');
+select is(pg_temp.totals(), (select totals from before_atomic),
+  'it leaves no event, inquiry or draft behind');
+select is_empty(
+  $$ select 1 from public.inbound_events where id = pg_temp.event('atomic')
+     union all
+     select 1 from public.inquiries where customer_name = 'Atomic Fixture' $$,
+  'neither the event row nor the inquiry of that delivery exists');
+drop trigger refuse_draft on public.reply_drafts;
+select is(
+  pg_temp.as_server(pg_temp.call(pg_temp.event('atomic'))) -> 0 -> 'duplicate',
+  'false'::jsonb, 'the same event can then be delivered, as a first delivery');
 
 -- The phone number is optional
 select is(
@@ -281,6 +344,13 @@ select pg_temp.as_server(
 select is(
   (select company_id from public.inbound_events where id = pg_temp.event('company b')),
   tests.company('b'), 'an event for company B is recorded for company B');
+select results_eq(
+  $$ select r.company_id, r.body from public.reply_drafts r
+     where r.inquiry_id =
+       (select (result -> 0 ->> 'inquiry_id')::uuid from company_b_call) $$,
+  $$ values (tests.company('b'),
+       private.sample_reply('appliance_repair', 'Jamie Fixture', 'Test Company B')) $$,
+  'its draft belongs to company B and is signed with the name of company B');
 
 create temp view events_of as
 select co as company,
@@ -333,6 +403,28 @@ select is(
 from write_probe p;
 select is(tests.snapshot('public.inbound_events'), (select events from events_before_server),
   'the delivery log is unchanged after those attempts');
+
+-- A retry after the draft was decided, when a new pending one would be allowed again.
+select is(
+  tests.read_as('a_manager', format(
+    'select public.decide_reply_draft(%L, %L)',
+    (select id from public.reply_drafts
+     where inquiry_id = (select (result -> 0 ->> 'inquiry_id')::uuid from second_call)),
+    'approved')),
+  '{approved}', 'the draft of an ingested inquiry can be approved');
+select is(
+  pg_temp.as_server(pg_temp.call(pg_temp.event('second'))) -> 0 -> 'duplicate', 'true'::jsonb,
+  'a retry after the decision is still a duplicate');
+select results_eq(
+  $$ select status::text from public.reply_drafts
+     where inquiry_id = (select (result -> 0 ->> 'inquiry_id')::uuid from second_call) $$,
+  $$ values ('approved') $$,
+  'that retry drafts nothing new');
+select is_empty(
+  $$ select e.id from public.inbound_events e
+     where e.inquiry_id is not null
+       and (select count(*) from public.reply_drafts d where d.inquiry_id = e.inquiry_id) <> 1 $$,
+  'every delivered event with an inquiry has exactly one draft');
 
 -- Tenancy and removal
 select throws_ok(

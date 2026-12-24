@@ -4,7 +4,11 @@ import type { createClient } from '@/lib/supabase/server';
 
 export const COMPANY_ID = '11111111-0000-4000-8000-000000000000';
 
-export type Result = { data: unknown; error: { code: string; message: string } | null };
+export type Result = {
+  data: unknown;
+  error: { code: string; message: string } | null;
+  count?: number;
+};
 type Operation = 'select' | 'insert' | 'update' | 'delete';
 export type Query = {
   table: string;
@@ -58,6 +62,10 @@ export function fakeSupabase(role: Role | null) {
       delete: () => write('delete'),
       eq: (column: string, value: unknown) => {
         query.filters[column] = value;
+        return builder;
+      },
+      neq: (column: string, value: unknown) => {
+        query.filters[`${column}.neq`] = value;
         return builder;
       },
       order: () => builder,
