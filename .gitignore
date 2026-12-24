@@ -1,0 +1,29 @@
+# Local notes: never public
+*.local.md
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+secrets/
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Supabase local
+supabase/.branches/
+supabase/.temp/
