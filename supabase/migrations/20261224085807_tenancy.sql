@@ -13,7 +13,8 @@
 -- Enums
 
 create type public.member_role as enum ('admin', 'manager', 'dispatcher', 'technician');
-create type public.service_type as enum ('plumbing', 'electrical', 'cleaning', 'appliance_repair');
+create type public.service_type as enum (
+  'plumbing', 'electrical', 'cleaning', 'appliance_repair', 'other');
 create type public.inquiry_source as enum ('form', 'email', 'voice', 'phone');
 create type public.inquiry_status as enum ('new', 'in_review', 'converted', 'closed');
 create type public.job_status as enum ('scheduled', 'assigned', 'in_progress', 'done', 'cancelled');
@@ -141,28 +142,84 @@ begin
 end
 $$;
 
--- Row-level security cannot compare the old and the new row, hence a trigger. It compares
--- everything except the allowed columns, so a column added later is protected by default.
--- updated_at is left to set_updated_at, which overwrites whatever the caller sends.
-create function private.restrict_technician_job_update()
+-- Row-level security cannot compare the old and the new row, hence a trigger. Only the roles
+-- named here may edit a job freely, so anyone else, including a role added later, may change
+-- the notes and move the status one step forward. Columns are compared as a whole row minus the
+-- allowed ones, so a column added later is protected too. updated_at is left to set_updated_at,
+-- which overwrites whatever the caller sends.
+create function private.restrict_job_update_outside_office()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  editable text[] := array['status', 'notes', 'updated_at'];
+begin
+  if (select auth.uid()) is null or exists (
+    select 1
+    from public.memberships m
+    where m.company_id = old.company_id
+      and m.user_id = (select auth.uid())
+      and m.role in ('admin', 'manager', 'dispatcher')
+  ) then
+    return new;
+  end if;
+
+  -- Deleting a membership or an inquiry clears the columns that pointed at it (the foreign keys'
+  -- "set null"). That is not an edit by the caller, who may just have removed their own
+  -- membership. A reference to a row that no longer exists cannot be cleared any other way.
+  if new.assigned_to is null and not exists (
+    select 1 from public.memberships m
+    where m.company_id = old.company_id and m.user_id = old.assigned_to
+  ) then
+    editable := editable || 'assigned_to'::text;
+  end if;
+  if new.inquiry_id is null and not exists (
+    select 1 from public.inquiries i
+    where i.company_id = old.company_id and i.id = old.inquiry_id
+  ) then
+    editable := editable || 'inquiry_id'::text;
+  end if;
+
+  if to_jsonb(new) - editable is distinct from to_jsonb(old) - editable then
+    raise exception 'only the status and notes of this job may be changed'
+      using errcode = '42501';
+  end if;
+
+  if new.status is distinct from old.status and not (
+    (old.status = 'assigned' and new.status = 'in_progress')
+    or (old.status = 'in_progress' and new.status = 'done')
+  ) then
+    raise exception 'a job cannot go from % to %', old.status, new.status
+      using errcode = '42501';
+  end if;
+  return new;
+end
+$$;
+
+-- A company keeps at least one admin. Locking the company row first makes two admins who
+-- demote each other at the same time take turns. No company row means the company itself is
+-- being deleted, which takes its memberships with it.
+create function private.keep_one_admin()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
 begin
-  if exists (
+  perform 1 from public.companies c where c.id = old.company_id for update;
+  if found and not exists (
     select 1
     from public.memberships m
     where m.company_id = old.company_id
-      and m.user_id = (select auth.uid())
-      and m.role = 'technician'
-  )
-  and to_jsonb(new) - array['status', 'notes', 'updated_at']
-    is distinct from to_jsonb(old) - array['status', 'notes', 'updated_at']
-  then
-    raise exception 'a technician may change only the status and notes of a job'
-      using errcode = '42501';
+      and m.role = 'admin'
+      and m.user_id <> old.user_id
+  ) then
+    raise exception 'a company must keep at least one admin' using errcode = '23514';
+  end if;
+  if tg_op = 'DELETE' then
+    return old;
   end if;
   return new;
 end
@@ -191,21 +248,32 @@ create trigger jobs_forbid_company_change
   for each row when (new.company_id is distinct from old.company_id)
   execute function private.forbid_company_change();
 
-create trigger jobs_restrict_technician_update
+create trigger jobs_restrict_update_outside_office
   before update on public.jobs
-  for each row execute function private.restrict_technician_job_update();
+  for each row execute function private.restrict_job_update_outside_office();
+
+create trigger memberships_keep_one_admin_on_update
+  before update of role on public.memberships
+  for each row when (old.role = 'admin' and new.role is distinct from old.role)
+  execute function private.keep_one_admin();
+
+create trigger memberships_keep_one_admin_on_delete
+  before delete on public.memberships
+  for each row when (old.role = 'admin')
+  execute function private.keep_one_admin();
 
 -- Grants
 
 -- Objects added later start closed, as on new Supabase projects: each migration has to grant
--- what it wants reachable. The last statement is not limited to public because Postgres gives
--- execute on new functions to everyone through a global default.
+-- what it wants reachable.
 alter default privileges for role postgres in schema public
   revoke all on tables from anon, authenticated, service_role;
 alter default privileges for role postgres in schema public
   revoke all on sequences from anon, authenticated, service_role;
 alter default privileges for role postgres in schema public
   revoke all on functions from anon, authenticated, service_role;
+-- The next statement applies to every schema: a function that any later migration creates needs
+-- an explicit "grant execute" to the roles that call it.
 alter default privileges for role postgres
   revoke execute on functions from public;
 
@@ -214,8 +282,10 @@ revoke all on table public.companies, public.memberships, public.inquiries, publ
   from public, anon, authenticated, service_role;
 
 grant select, update on table public.companies to authenticated;
-grant select, insert, update, delete on table public.memberships, public.inquiries, public.jobs
-  to authenticated;
+grant select, insert, update, delete on table public.inquiries, public.jobs to authenticated;
+-- Members are added by the server with the service role. Who a membership belongs to is fixed.
+grant select, delete on table public.memberships to authenticated;
+grant update (role, display_name) on table public.memberships to authenticated;
 grant all on table public.companies, public.memberships, public.inquiries, public.jobs
   to service_role;
 
@@ -246,12 +316,6 @@ create policy "Admins can update their company"
 create policy "Members can read the team of their company"
   on public.memberships for select to authenticated
   using (company_id in (select private.my_company_ids()));
-
-create policy "Admins can add members to their company"
-  on public.memberships for insert to authenticated
-  with check (
-    company_id in (select private.company_ids_with_role(array['admin']::public.member_role[]))
-  );
 
 create policy "Admins can update members of their company"
   on public.memberships for update to authenticated
@@ -317,7 +381,7 @@ create policy "Office staff can create jobs in their company"
       array['admin', 'manager', 'dispatcher']::public.member_role[]))
   );
 
--- Which columns a technician may change is enforced by jobs_restrict_technician_update.
+-- What a technician may change is enforced by jobs_restrict_update_outside_office.
 create policy "Staff update company jobs, technicians their assigned ones"
   on public.jobs for update to authenticated
   using (

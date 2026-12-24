@@ -45,6 +45,8 @@ insert into seed_users values
    'harbourline.tech2@example.com', 'technician', 'Jules Mbeki');
 
 -- The token columns must be empty strings: the auth service cannot read a null in them.
+-- "demo" in the app metadata locks the credentials, contact details and metadata of the account
+-- (see the protect_demo_logins migration), because visitors share these logins.
 insert into auth.users (
   instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
   confirmation_token, recovery_token, email_change_token_new, email_change,
@@ -57,7 +59,7 @@ select
     extensions.gen_salt('bf', 10)),
   now(),
   '', '', '', '',
-  '{"provider": "email", "providers": ["email"]}', '{}', now(), now()
+  '{"provider": "email", "providers": ["email"], "demo": true}', '{}', now(), now()
 from seed_users u;
 
 insert into auth.identities (
@@ -107,9 +109,9 @@ from (values
   ('11111111-1111-4000-8000-000000000007', 'form', 'converted', 'appliance_repair',
    'Nadia Quill', 'nadia.quill@example.com', '555-0115',
    'Our fridge is no longer keeping food cold.', '9 days'),
-  ('11111111-1111-4000-8000-000000000008', 'voice', 'closed', 'cleaning',
+  ('11111111-1111-4000-8000-000000000008', 'voice', 'closed', 'other',
    'Hollis Grant', null, '555-0116',
-   'Asking for a price for weekly office cleaning.', '12 days')
+   'Asking whether you assemble flat-pack furniture.', '12 days')
 ) v(id, source, status, service_type, name, email, phone, message, age)
 union all
 select
@@ -138,9 +140,9 @@ from (values
   ('22222222-1111-4000-8000-000000000007', 'form', 'converted', 'appliance_repair',
    'Verity Shaw', 'verity.shaw@example.com', '555-0156',
    'The tumble dryer makes a loud grinding noise.', '8 days'),
-  ('22222222-1111-4000-8000-000000000008', 'phone', 'closed', 'plumbing',
+  ('22222222-1111-4000-8000-000000000008', 'phone', 'closed', 'other',
    'Anselm Duarte', null, '555-0157',
-   'Asking whether you fit water softeners.', '14 days')
+   'Asking whether someone can repaint a garden fence.', '14 days')
 ) v(id, source, status, service_type, name, email, phone, message, age);
 
 -- Jobs, eight per company. "starts" is relative to now (negative is in the past), "age" is

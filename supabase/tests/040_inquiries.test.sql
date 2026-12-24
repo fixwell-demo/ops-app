@@ -1,7 +1,7 @@
 -- inquiries: admin, manager and dispatcher read and write; only admin and manager delete;
 -- technicians have no access.
 begin;
-select plan(70);
+select plan(72);
 select tests.create_fixture();
 
 create function pg_temp.is_office(label text) returns boolean language sql as $$
@@ -18,6 +18,19 @@ create function pg_temp.new_inquiry(c text, marker text) returns text language s
      values (%L, %L, %L, %L, %L)',
     tests.company(c), 'phone', 'appliance_repair', marker, 'The oven does not heat.')
 $$;
+
+-- the kinds of service, as the shared inquiry.created contract sends them
+select enum_has_labels('public', 'service_type',
+  array['plumbing', 'electrical', 'cleaning', 'appliance_repair', 'other'],
+  'a service is plumbing, electrical, cleaning, appliance repair or other');
+select is(
+  tests.effect('a_dispatcher',
+    format('insert into public.inquiries (company_id, source, service_type, customer_name,
+              message) values (%L, %L, %L, %L, %L)',
+      tests.company('a'), 'form', 'other', 'other work', 'Can you hang two shelves?'),
+    $$ select count(*)::text from public.inquiries where customer_name = 'other work' $$),
+  '1', 'a dispatcher can record an inquiry for another kind of service');
+delete from public.inquiries where customer_name = 'other work';
 
 -- select
 select is(

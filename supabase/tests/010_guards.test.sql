@@ -1,6 +1,6 @@
 -- Schema-wide rules, so that a table or view added later cannot silently skip them.
 begin;
-select plan(27);
+select plan(29);
 select tests.create_fixture();
 
 create function pg_temp.tables_without_rls() returns setof text language sql as $$
@@ -53,7 +53,17 @@ select table_privs_are('public', 'companies', 'authenticated', array['SELECT', '
 select table_privs_are('public', t, 'authenticated',
   array['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
   'signed-in users hold exactly select, insert, update and delete on ' || t)
-from unnest(array['memberships', 'inquiries', 'jobs']) t;
+from unnest(array['inquiries', 'jobs']) t;
+select table_privs_are('public', 'memberships', 'authenticated', array['SELECT', 'DELETE'],
+  'signed-in users may only select and delete whole memberships');
+select ok(not has_any_column_privilege('authenticated', 'public.memberships', 'insert'),
+  'signed-in users cannot insert a membership, not even a single column of one');
+select is(
+  (select array_agg(attname::text order by attname) from pg_attribute
+   where attrelid = 'public.memberships'::regclass and attnum > 0 and not attisdropped
+     and has_column_privilege('authenticated', attrelid, attnum, 'update')),
+  array['display_name', 'role'],
+  'signed-in users may update only the role and the display name of a membership');
 select ok(
   has_table_privilege('service_role', 'public.' || t, 'select')
     and has_table_privilege('service_role', 'public.' || t, 'insert')

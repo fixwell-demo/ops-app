@@ -1,6 +1,7 @@
--- memberships: any member reads the rows of their company, only an admin writes them.
+-- memberships: any member reads the rows of their company. An admin changes roles and names and
+-- removes members; adding members is left to the server. A company keeps at least one admin.
 begin;
-select plan(66);
+select plan(87);
 select tests.create_fixture();
 
 create function pg_temp.team(c text) returns text language sql as $$
@@ -28,15 +29,14 @@ select is(tests.read_as('anon', 'select user_id from public.memberships'), 'erro
 
 -- Forbidden writes come first, while the outsider still belongs nowhere.
 
--- insert
+-- insert: no table privilege at all, admins included
 select is(
   tests.attempt(w,
     pg_temp.add_outsider(case w when 'outsider' then 'a' else split_part(w, '_', 1) end),
     'public.memberships'),
   '42501 unchanged',
   tests.who(w) || ' cannot add a member to their own company')
-from tests.signed_in() w
-where tests.role_of(w) is distinct from 'admin' and w <> 'outsider';
+from tests.members() w;
 select is(
   tests.attempt(w,
     pg_temp.add_outsider(tests.other(split_part(w, '_', 1))),
@@ -95,6 +95,28 @@ select is(
   tests.who(w) || ' cannot delete a membership of the other company')
 from unnest(array['a_admin', 'b_admin']) w;
 
+select is(
+  tests.attempt(w,
+    format('update public.memberships set role = %L where company_id = %L',
+      'manager', tests.company(tests.other(split_part(w, '_', 1)))),
+    'public.memberships'),
+  'unchanged',
+  tests.who(w) || ' cannot change a role in the other company')
+from unnest(array['a_admin', 'b_admin']) w;
+
+-- column privileges: who a membership belongs to is fixed, even for an admin
+select is(
+  tests.attempt(w,
+    format('update public.memberships set %I = %L where user_id = %L', col,
+      case col when 'user_id' then tests.uid('outsider')
+        else tests.company(tests.other(split_part(w, '_', 1))) end,
+      tests.uid(split_part(w, '_', 1) || '_tech1')),
+    'public.memberships'),
+  '42501 unchanged',
+  tests.who(w) || ' cannot change the ' || col || ' of a membership')
+from unnest(array['a_admin', 'b_admin']) w,
+     unnest(array['user_id', 'company_id']) col;
+
 -- what an admin may do
 select is(
   tests.effect(w,
@@ -116,35 +138,107 @@ select is(
 from unnest(array['a_admin', 'b_admin']) w;
 
 select is(
-  tests.effect(w, pg_temp.add_outsider(split_part(w, '_', 1)),
-    format('select count(*)::text from public.memberships
-            where user_id = %L and company_id = %L',
-      tests.uid('outsider'), tests.company(split_part(w, '_', 1)))),
-  '1',
-  tests.who(w) || ' can add a member to their own company')
-from unnest(array['a_admin', 'b_admin']) w;
-
-select is(
   tests.effect(w,
-    format('delete from public.memberships where user_id = %L and company_id = %L',
-      tests.uid('outsider'), tests.company(split_part(w, '_', 1))),
-    format('select count(*)::text from public.memberships
-            where user_id = %L and company_id = %L',
-      tests.uid('outsider'), tests.company(split_part(w, '_', 1)))),
+    format('delete from public.memberships where user_id = %L',
+      tests.uid(split_part(w, '_', 1) || '_tech2')),
+    format('select count(*)::text from public.memberships where user_id = %L',
+      tests.uid(split_part(w, '_', 1) || '_tech2'))),
   '0',
   tests.who(w) || ' can remove a member of their own company')
 from unnest(array['a_admin', 'b_admin']) w;
 
--- Last, because it empties company A.
+-- the last admin
 select is(
-  tests.effect('a_admin', 'delete from public.memberships',
+  tests.attempt('a_admin', statement, 'public.memberships'), '23514 unchanged',
+  'the only admin of a company cannot ' || label)
+from (values
+  ('demote themselves', format('update public.memberships set role = %L where user_id = %L',
+    'manager', tests.uid('a_admin'))),
+  ('remove themselves', format('delete from public.memberships where user_id = %L',
+    tests.uid('a_admin')))
+) v(label, statement);
+select throws_ok(statement, '23514', null, label)
+from (values
+  (format('update public.memberships set role = %L where user_id = %L', 'manager',
+    tests.uid('a_admin')), 'without row-level security the only admin still cannot be demoted'),
+  (format('delete from public.memberships where user_id = %L', tests.uid('a_admin')),
+    'without row-level security the only admin still cannot be removed'),
+  (format('delete from auth.users where id = %L', tests.uid('a_admin')),
+    'the account of the only admin cannot be deleted while the company exists')
+) v(statement, label);
+select is(
+  tests.effect('a_admin',
+    format('update public.memberships set role = %L, display_name = %L where user_id = %L',
+      'admin', 'Renamed admin', tests.uid('a_admin')),
+    format('select display_name from public.memberships
+            where user_id = %L and role = %L', tests.uid('a_admin'), 'admin')),
+  'Renamed admin', 'the only admin can still edit their own name');
+
+update public.memberships set role = 'admin' where user_id = tests.uid('a_manager');
+select is(
+  tests.attempt('a_admin',
+    format('update public.memberships set role = %L where company_id = %L and role = %L',
+      'manager', tests.company('a'), 'admin'),
+    'public.memberships'),
+  '23514 unchanged', 'one statement cannot demote both of two admins');
+select is(
+  tests.attempt('a_admin',
+    format('delete from public.memberships where company_id = %L and role = %L',
+      tests.company('a'), 'admin'),
+    'public.memberships'),
+  '23514 unchanged', 'one statement cannot remove both of two admins');
+select is(
+  tests.effect('a_admin',
+    format('update public.memberships set role = %L where user_id = %L', 'manager',
+      tests.uid('a_manager')),
+    format('select role::text from public.memberships where user_id = %L',
+      tests.uid('a_manager'))),
+  'manager', 'with two admins, one can demote the other');
+update public.memberships set role = 'admin' where user_id = tests.uid('a_manager');
+select is(
+  tests.effect('a_admin',
+    format('update public.memberships set role = %L where user_id = %L', 'manager',
+      tests.uid('a_admin')),
+    format('select role::text from public.memberships where user_id = %L',
+      tests.uid('a_admin'))),
+  'manager', 'with two admins, one can demote themselves');
+update public.memberships set role = 'admin' where user_id = tests.uid('a_admin');
+select is(
+  tests.effect('a_admin',
+    format('delete from public.memberships where user_id = %L', tests.uid('a_admin')),
+    format('select count(*)::text from public.memberships where user_id = %L',
+      tests.uid('a_admin'))),
+  '0', 'with two admins, one can remove themselves');
+select is(
+  tests.attempt('a_manager',
+    format('delete from public.memberships where user_id = %L', tests.uid('a_manager')),
+    'public.memberships'),
+  '23514 unchanged', 'the admin who is left is protected again');
+
+-- An admin of B deleting every row: refused by the guard, and with the guard set aside the
+-- delete policy alone still keeps the statement inside their company.
+select is(
+  tests.attempt('b_admin', 'delete from public.memberships', 'public.memberships'),
+  '23514 unchanged', 'an admin cannot empty their own company');
+alter table public.memberships disable trigger user;
+select is(
+  tests.effect('b_admin', 'delete from public.memberships',
     format(
       'select format(''%%s %%s'',
-         count(*) filter (where user_id = %L),
+         count(*) filter (where company_id = %L),
          count(*) filter (where company_id = %L))
-       from public.memberships', tests.uid('a_tech1'), tests.company('b'))),
-  '0 5',
-  'an admin of company A deleting every membership leaves company B untouched');
+       from public.memberships', tests.company('b'), tests.company('a'))),
+  '0 3',
+  'the delete policy keeps an admin of company B away from the memberships of company A');
+alter table public.memberships enable trigger user;
+
+-- Last, because it removes company A.
+select lives_ok(
+  format('delete from public.companies where id = %L', tests.company('a')),
+  'deleting a company is not stopped by the guard on its last admin');
+select is(
+  (select count(*)::int from public.memberships where company_id = tests.company('a')),
+  0, 'deleting a company removes its memberships');
 
 select * from finish();
 rollback;

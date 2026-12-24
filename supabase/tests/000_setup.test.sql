@@ -118,6 +118,15 @@ begin
   perform set_config('request.jwt.claims', '', true);
 end $$;
 
+-- A signed-in identity without the role switch, so that no policy applies: what a trigger sees
+-- when the write comes through a security definer function.
+create or replace function tests.claim(label text) returns void
+language plpgsql as $$
+begin
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', tests.uid(label), 'role', 'authenticated')::text, true);
+end $$;
+
 -- Every signed-in user of the fixture: the ten members, then the outsider.
 create or replace function tests.members() returns setof text
 language sql immutable as $$
