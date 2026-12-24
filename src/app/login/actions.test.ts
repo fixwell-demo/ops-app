@@ -1,10 +1,10 @@
-import { headers } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient } from '@/lib/supabase/server';
 import { signIn } from './actions';
 
-vi.mock('next/headers', () => ({ headers: vi.fn() }));
+vi.mock('next/headers', () => ({ cookies: vi.fn(), headers: vi.fn() }));
 vi.mock('next/navigation', () => ({
   redirect: vi.fn((path: string) => {
     throw new Error(`redirect:${path}`);
@@ -74,6 +74,9 @@ beforeEach(() => {
   membership = { role: 'dispatcher' };
   signInWithPassword.mockResolvedValue({ error: null });
   signOut.mockResolvedValue({ error: null });
+  vi.mocked(cookies).mockResolvedValue({ getAll: () => [] } as unknown as Awaited<
+    ReturnType<typeof cookies>
+  >);
   vi.mocked(createClient).mockResolvedValue(
     client as unknown as Awaited<ReturnType<typeof createClient>>,
   );

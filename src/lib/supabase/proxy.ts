@@ -3,10 +3,12 @@ import { NextResponse, type NextRequest } from 'next/server';
 import type { Database } from '@/lib/database.types';
 import { clientAddress } from '@/lib/client-address';
 import { publicEnv } from '@/lib/env';
-import { AuthUnavailableError, createAuthFetch, isAuthUnavailable } from './auth-fetch';
-
-/** How long one request to the auth service may take before the visitor is answered. */
-const AUTH_TIMEOUT_MS = 3000;
+import {
+  AUTH_TIMEOUT_MS,
+  AuthUnavailableError,
+  createAuthFetch,
+  isAuthUnavailable,
+} from './auth-fetch';
 
 /** Moves the cookies and headers of one response onto another that replaces it. */
 export function carryOver(from: NextResponse, to: NextResponse): NextResponse {

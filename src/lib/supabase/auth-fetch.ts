@@ -5,6 +5,9 @@ import { createRateLimiter } from '@/lib/rate-limit';
 // No visitor may spend more of it than this on refreshing sessions.
 const refreshes = createRateLimiter({ limit: 10, windowMs: 5 * 60_000 });
 
+/** How long one request to the auth service may take before the visitor is answered. */
+export const AUTH_TIMEOUT_MS = 3000;
+
 export type AuthFetch = typeof fetch & {
   /** A session refresh got no verdict: the session may be fine and must not be dropped. */
   refreshFailed(): boolean;
@@ -51,13 +54,21 @@ async function buffered(response: Response): Promise<Response> {
 }
 
 /**
+ * The requests that checking a session makes: the refresh, the signing keys, and the user for
+ * a token signed with a shared secret. Signing in and out are never cut short.
+ */
+const isSessionCheck = (path: string, isRefresh: boolean) =>
+  isRefresh || path.endsWith('/auth/v1/.well-known/jwks.json') || path.endsWith('/auth/v1/user');
+
+/**
  * The fetch of one Supabase client, acting for one visitor. It limits the visitor's session
- * refreshes and, given a time limit, gives up on a silent auth service: the first request
- * that fails that way is aborted, and the ones after it are not sent.
+ * refreshes, or with `refresh: false` sends none. Given a time limit, it gives up on a silent
+ * auth service while checking a session: the first request that fails that way is aborted,
+ * and the ones after it are not sent.
  */
 export function createAuthFetch(
   clientKey: string,
-  { timeoutMs }: { timeoutMs?: number } = {},
+  { timeoutMs, refresh = true }: { timeoutMs?: number; refresh?: boolean } = {},
 ): AuthFetch {
   let failed = false;
   let tripped = false;
@@ -74,20 +85,23 @@ export function createAuthFetch(
 
     const isToken = url.pathname.endsWith('/auth/v1/token');
     const isRefresh = isToken && url.searchParams.get('grant_type') === 'refresh_token';
-    if (isRefresh && (tripped || !refreshes.check(clientKey).allowed)) return refused();
-    if (tripped) throw new TypeError('The auth service is not responding');
+    if (isRefresh && (!refresh || tripped || !refreshes.check(clientKey).allowed)) {
+      return refused();
+    }
+    const limitMs = isSessionCheck(url.pathname, isRefresh) ? timeoutMs : undefined;
+    if (tripped && limitMs !== undefined) throw new TypeError('The auth service is not responding');
 
     let response: Response;
     try {
-      if (timeoutMs === undefined) {
+      if (limitMs === undefined) {
         response = await fetch(input, init);
       } else {
-        const limit = AbortSignal.timeout(timeoutMs);
+        const limit = AbortSignal.timeout(limitMs);
         const signal = init?.signal ? AbortSignal.any([init.signal, limit]) : limit;
         response = await buffered(await fetch(input, { ...init, signal }));
       }
     } catch (error) {
-      tripped = timeoutMs !== undefined;
+      tripped ||= limitMs !== undefined;
       if (isRefresh) return refused();
       throw error;
     }

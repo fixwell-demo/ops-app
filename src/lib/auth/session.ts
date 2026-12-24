@@ -68,9 +68,12 @@ export async function requireSession(): Promise<SessionContext> {
   return session;
 }
 
-/** For server actions, which are reachable without rendering any page. */
+/**
+ * For server actions, which are reachable without rendering any page. Only for them: it may
+ * refresh the session and write the cookie.
+ */
 export async function requireRole(allowed: readonly Role[]): Promise<SessionContext> {
-  const session = await getSessionContext();
+  const session = await loadSessionContext(await createClient({ canPersist: true }));
   if (!session || !allowed.includes(session.role)) throw new ForbiddenError();
   return session;
 }

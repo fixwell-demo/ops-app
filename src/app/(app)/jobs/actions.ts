@@ -35,7 +35,7 @@ export async function updateJob(
 
   const { id, title, serviceType, address, scheduledFor, assignedTo, status, updatedAt } =
     input.data;
-  const supabase = await createClient();
+  const supabase = await createClient({ canPersist: true });
 
   if (assignedTo) {
     const technician = await supabase
@@ -88,7 +88,7 @@ export async function deleteJob(
   const session = await authorize('job:delete');
   if (!session) return NOT_ALLOWED;
 
-  const supabase = await createClient();
+  const supabase = await createClient({ canPersist: true });
   const { data, error } = await supabase
     .from('jobs')
     .delete()
@@ -112,7 +112,7 @@ export async function updateJobProgress(
   if (!session) return NOT_ALLOWED;
 
   const { id, status, notes, updatedAt } = input.data;
-  const supabase = await createClient();
+  const supabase = await createClient({ canPersist: true });
   // Row-level security hides other people's jobs from a technician.
   const job = await supabase
     .from('jobs')

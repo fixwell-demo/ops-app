@@ -119,6 +119,31 @@ describe('createAuthFetch', () => {
     await expect(pending).rejects.toThrow('caller gave up');
   });
 
+  it('sends no refresh at all when refreshing is off', async () => {
+    const who = key();
+    const authFetch = createAuthFetch(who, { refresh: false });
+
+    for (let i = 0; i < 12; i++) expect((await authFetch(REFRESH)).status).toBe(429);
+
+    expect(authFetch.refreshFailed()).toBe(true);
+    expect(upstream).not.toHaveBeenCalled();
+    // None of those was counted against the visitor.
+    expect((await createAuthFetch(who)(REFRESH)).status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([`${BASE}/auth/v1/token?grant_type=password`, `${BASE}/auth/v1/logout?scope=local`])(
+    'puts no time limit on %s, even after a silent refresh',
+    async (url) => {
+      upstream.mockImplementationOnce(hang);
+      const authFetch = createAuthFetch(key(), { timeoutMs: 50 });
+      await authFetch(REFRESH);
+
+      expect((await authFetch(url, { method: 'POST' })).status).toBe(200);
+      expect(upstream.mock.calls.at(-1)?.[1]?.signal).toBeUndefined();
+    },
+  );
+
   it('sets no time limit unless asked for one', async () => {
     const authFetch = createAuthFetch(key());
 

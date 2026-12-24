@@ -49,10 +49,14 @@ describe('signOut', () => {
     await expect(signOut()).rejects.toThrow('redirect:/login');
   });
 
-  // A refused refresh leaves the cookie in place, so signing out removes it itself.
-  it('removes the session cookie itself when the auth server reports an error', async () => {
+  // The client can keep the cookie whatever it answers, so signing out removes it itself.
+  it.each([
+    ['success', () => authSignOut.mockResolvedValue({ error: null })],
+    ['an error', () => authSignOut.mockResolvedValue({ error: { message: 'unreachable' } })],
+    ['a throw', () => authSignOut.mockRejectedValue(new Error('unreachable'))],
+  ])('removes the session cookie itself after %s', async (_name, arrange) => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    authSignOut.mockResolvedValue({ error: { message: 'unreachable' } });
+    arrange();
 
     await signOut().catch(() => {});
 

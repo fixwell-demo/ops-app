@@ -54,7 +54,7 @@ export async function createInquiry(
   const session = await authorize('inquiry:write');
   if (!session) return NOT_ALLOWED;
 
-  const supabase = await createClient();
+  const supabase = await createClient({ canPersist: true });
   const { data, error } = await supabase
     .from('inquiries')
     .insert({
@@ -83,7 +83,7 @@ export async function updateInquiryStatus(
   const session = await authorize('inquiry:write');
   if (!session) return NOT_ALLOWED;
 
-  const supabase = await createClient();
+  const supabase = await createClient({ canPersist: true });
   const { data, error } = await supabase
     .from('inquiries')
     .update({ status: input.data.status })
@@ -113,7 +113,7 @@ export async function deleteInquiry(
   const session = await authorize('inquiry:delete');
   if (!session) return NOT_ALLOWED;
 
-  const supabase = await createClient();
+  const supabase = await createClient({ canPersist: true });
   const { data, error } = await supabase
     .from('inquiries')
     .delete()
@@ -139,7 +139,7 @@ export async function createJobFromInquiry(
   if (!session) return NOT_ALLOWED;
 
   const { inquiryId, title, address } = input.data;
-  const supabase = await createClient();
+  const supabase = await createClient({ canPersist: true });
   // Row-level security decides what the function may touch; this holds it to the company of
   // the session as well.
   const inquiry = await supabase

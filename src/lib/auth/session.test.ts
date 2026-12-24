@@ -85,6 +85,12 @@ describe('requireRole', () => {
     await expect(requireRole(['dispatcher'])).resolves.toMatchObject({ userId: 'user-1' });
   });
 
+  it('asks for a client that may write cookies, as only actions call it', async () => {
+    await requireRole(['dispatcher']);
+
+    expect(createClient).toHaveBeenCalledWith({ canPersist: true });
+  });
+
   it('throws for another role and without a session', async () => {
     await expect(requireRole(['manager'])).rejects.toThrow(ForbiddenError);
     claims = null;

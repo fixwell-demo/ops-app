@@ -1,7 +1,8 @@
 // The server client with the real Supabase library over a stubbed fetch.
 import { cookies, headers } from 'next/headers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadSessionContext } from '@/lib/auth/session';
+import { loadSessionContext, requireRole } from '@/lib/auth/session';
+import { AUTH_COOKIE, cookieStore, grantedSession, routes, sessionCookie } from '@/test/auth-stubs';
 import { AuthUnavailableError } from './auth-fetch';
 import { createClient } from './server';
 
@@ -50,11 +51,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('createClient with an expired session', () => {
+describe('createClient in an action, with an expired session', () => {
   it.each([429, 502])('keeps the cookie when the refresh gets %i', async (status) => {
     upstream.mockImplementation(async () => new Response('{}', { status }));
 
-    await expect(loadSessionContext(await createClient())).rejects.toThrow(AuthUnavailableError);
+    await expect(loadSessionContext(await createClient({ canPersist: true }))).rejects.toThrow(
+      AuthUnavailableError,
+    );
     expect(set).not.toHaveBeenCalled();
   });
 
@@ -63,7 +66,7 @@ describe('createClient with an expired session', () => {
       Response.json({ code: 'refresh_token_not_found', message: 'no' }, { status: 400 }),
     );
 
-    expect(await loadSessionContext(await createClient())).toBeNull();
+    expect(await loadSessionContext(await createClient({ canPersist: true }))).toBeNull();
     expect(set).toHaveBeenCalledWith('sb-127-auth-token', '', expect.anything());
   });
 
@@ -72,9 +75,73 @@ describe('createClient with an expired session', () => {
     fromIp('198.51.100.99');
 
     for (let i = 0; i < 12; i++) {
-      await loadSessionContext(await createClient()).catch(() => {});
+      await loadSessionContext(await createClient({ canPersist: true })).catch(() => {});
     }
 
     expect(upstream).toHaveBeenCalledTimes(10);
   });
+});
+
+describe('createClient in a render, with an expired session', () => {
+  it('asks for no refresh and reports no verdict, not "signed out"', async () => {
+    // Writing a cookie while rendering throws.
+    set.mockImplementation(() => {
+      throw new Error('Cookies can only be modified in a Server Action or Route Handler');
+    });
+
+    for (let i = 0; i < 3; i++) {
+      await expect(loadSessionContext(await createClient())).rejects.toThrow(AuthUnavailableError);
+    }
+
+    expect(upstream).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+  });
+});
+
+describe('an action with an expired session', () => {
+  it('refreshes once, within the time limit, and writes the rotated cookie', async () => {
+    const store = cookieStore({ [AUTH_COOKIE]: sessionCookie(-60) });
+    vi.mocked(cookies).mockResolvedValue(store as unknown as Awaited<ReturnType<typeof cookies>>);
+    upstream.mockImplementation(
+      routes({
+        'grant_type=refresh_token': grantedSession,
+        '/auth/v1/user': () => Response.json({ id: 'user-1' }),
+        '/rest/v1/memberships': () =>
+          Response.json([
+            {
+              company_id: 'company-1',
+              role: 'manager',
+              display_name: 'Someone',
+              companies: { name: 'A company' },
+            },
+          ]),
+      }),
+    );
+
+    await expect(requireRole(['manager'])).resolves.toMatchObject({ userId: 'user-1' });
+    await loadSessionContext(await createClient({ canPersist: true }));
+
+    const refreshes = upstream.mock.calls.filter(([url]) => String(url).includes('refresh_token'));
+    expect(refreshes).toHaveLength(1);
+    expect(refreshes[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(store.jar.get(AUTH_COOKIE)).not.toBe(sessionCookie(-60));
+    expect(
+      Buffer.from(store.jar.get(AUTH_COOKIE)!.slice('base64-'.length), 'base64url').toString(),
+    ).toContain('rotated-value');
+  });
+
+  it('gives up on a silent refresh at about 3 seconds, cookie kept', async () => {
+    upstream.mockImplementation(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        }),
+    );
+    const started = Date.now();
+
+    await expect(requireRole(['manager'])).rejects.toThrow(AuthUnavailableError);
+
+    expect(Date.now() - started).toBeLessThan(4000);
+    expect(set).not.toHaveBeenCalled();
+  }, 10_000);
 });

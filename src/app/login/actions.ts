@@ -10,6 +10,7 @@ import { roleHome } from '@/lib/auth/permissions';
 import { loadSessionContext, type Role } from '@/lib/auth/session';
 import { clientAddress } from '@/lib/client-address';
 import { createRateLimiter } from '@/lib/rate-limit';
+import { endSession } from '@/lib/supabase/end-session';
 import { createClient } from '@/lib/supabase/server';
 import { loginSchema, nextParamSchema } from './schemas';
 
@@ -45,7 +46,7 @@ async function authenticate(credentials: {
 }): Promise<{ role: Role } | 'refused' | 'unavailable'> {
   let supabase: Awaited<ReturnType<typeof createClient>>;
   try {
-    supabase = await createClient();
+    supabase = await createClient({ canPersist: true });
     const { error } = await supabase.auth.signInWithPassword(credentials);
     if (error) {
       return isUnavailable(error) ? unavailable(`auth status ${error.status}`) : 'refused';
@@ -54,12 +55,10 @@ async function authenticate(credentials: {
     return unavailable(error instanceof Error ? error.name : 'unknown error');
   }
 
-  // Signed in but not let in: the session cookie must not stay. Local scope, because other
-  // people may be using the same account.
-  const signOutAgain = () =>
-    supabase.auth.signOut({ scope: 'local' }).catch(() => {
-      console.error('Sign out after a refused sign-in failed');
-    });
+  // Signed in but not let in: the session cookie must not stay.
+  const signOutAgain = async () => {
+    if (await endSession(supabase)) console.error('Sign out after a refused sign-in failed');
+  };
 
   try {
     const session = await loadSessionContext(supabase);
