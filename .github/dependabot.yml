@@ -5,6 +5,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # eslint-config-next 16 supports typescript below 6.1.
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
+      # Follows the Node version in .nvmrc.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: github-actions
     directory: /
