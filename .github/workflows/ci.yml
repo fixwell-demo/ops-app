@@ -194,10 +194,51 @@ jobs:
           docker tag ops-app:test "$image"
           docker push "$image"
 
+  # The hosted database and function first, then the app that needs them. Off until the
+  # repository variable is set: docs/deploy.md. Settings are pushed by supabase-rollout.yml only.
+  migrate:
+    needs: [app, db, e2e, build, publish]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.SUPABASE_ROLLOUT_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: supabase-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Apply the migrations, then deploy the function
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          for name in SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_REF; do
+            [ -n "${!name}" ] || { echo "::error::The secret $name is not set"; exit 1; }
+          done
+          npx supabase link --project-ref "$SUPABASE_PROJECT_REF"
+          npx supabase db push --remote --yes
+          npx supabase functions deploy --use-api --remote="$SUPABASE_PROJECT_REF" --yes
+
   # The contract of the server: https://github.com/fixwell-demo/infra/blob/main/docs/deploying-a-project.md
   deploy:
-    needs: [app, db, e2e, build, publish]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [app, db, e2e, build, publish, migrate]
+    # A skipped `migrate` would skip this job too, so every result is named. It may be skipped
+    # only while the variable is not set.
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.app.result == 'success' && needs.db.result == 'success' &&
+      needs.e2e.result == 'success' && needs.build.result == 'success' &&
+      needs.publish.result == 'success' &&
+      (needs.migrate.result == 'success' ||
+      (needs.migrate.result == 'skipped' && vars.SUPABASE_ROLLOUT_ENABLED != 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
@@ -230,3 +271,27 @@ jobs:
             fi
             sleep 5
           done
+
+  # A job of its own: the runner that holds the deploy key runs nothing from npm.
+  verify:
+    needs: [deploy]
+    if: >-
+      !cancelled() && needs.deploy.result == 'success' && vars.SUPABASE_ROLLOUT_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run -s verify:deployment
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+          INBOUND_HMAC_SECRET: ${{ secrets.INBOUND_HMAC_SECRET }}
+          APP_URL: https://app.fixwelldemo.com

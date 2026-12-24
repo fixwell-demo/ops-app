@@ -1,0 +1,182 @@
+# Brings the hosted Supabase project to the state of this repository, then proves it from the
+# outside. Run by hand, from main: docs/deploy.md.
+name: Supabase rollout
+
+on:
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Load the demo data and sample files (a fresh project only)
+        type: boolean
+        default: false
+      dry_run:
+        description: Only show what would change
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Shared with the `migrate` job of ci.yml: never two at once on the hosted project.
+concurrency:
+  group: supabase-production
+  cancel-in-progress: false
+
+jobs:
+  rollout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    # Secrets are given to the steps that use them, so that `npm ci` sees none.
+    steps:
+      - name: Check the settings
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          INBOUND_HMAC_SECRET: ${{ secrets.INBOUND_HMAC_SECRET }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          failed=0
+          fail() {
+            echo "::error::$1"
+            failed=1
+          }
+          [ "$GITHUB_REF" = refs/heads/main ] || fail 'Run this workflow from main'
+          for name in SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_REF INBOUND_HMAC_SECRET; do
+            [ -n "${!name}" ] || fail "The secret $name is not set"
+          done
+          for name in SUPABASE_URL SUPABASE_PUBLISHABLE_KEY; do
+            [ -n "${!name}" ] || fail "The variable $name is not set"
+          done
+          [ "$failed" = 0 ] || exit 1
+          # A URL of another project would have the verification look elsewhere.
+          [ "${SUPABASE_URL%/}" = "https://$SUPABASE_PROJECT_REF.supabase.co" ] ||
+            fail 'The variable SUPABASE_URL is not the address of the project SUPABASE_PROJECT_REF'
+          # It is written to an env file below, and a short one would be a weak one.
+          [[ "$INBOUND_HMAC_SECRET" =~ ^[A-Za-z0-9_-]{32,}$ ]] ||
+            fail 'The secret INBOUND_HMAC_SECRET must be at least 32 letters, digits, - or _'
+          # The publishable key is public. A secret key here would end up in logs.
+          [[ "$SUPABASE_PUBLISHABLE_KEY" == sb_publishable_* ]] ||
+            fail 'The variable SUPABASE_PUBLISHABLE_KEY must be the key that starts sb_publishable_'
+          exit "$failed"
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+
+      - name: Link the project
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: npx supabase link --project-ref "$SUPABASE_PROJECT_REF"
+
+      - name: Migrations to apply
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          args=(--remote --dry-run)
+          [ "$SEED" != true ] || args+=(--include-seed)
+          npx supabase db push "${args[@]}"
+
+      - name: Settings that differ
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: npx supabase config diff --workdir deploy/hosted --remote="$SUPABASE_PROJECT_REF"
+
+      # Every command that changes the hosted project needs --yes: without a terminal the CLI
+      # changes nothing otherwise.
+      # Before the migrations: they and the seed make the demo accounts, whose password is
+      # published, and those must never exist while self-signup is as the platform sets it.
+      # The settings need nothing from the database.
+      - name: Push the settings of API, Auth and Storage
+        if: ${{ !inputs.dry_run }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: npx supabase config push --workdir deploy/hosted --remote="$SUPABASE_PROJECT_REF" --yes
+
+      - name: Apply the migrations
+        if: ${{ !inputs.dry_run }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          args=(--remote --yes)
+          [ "$SEED" != true ] || args+=(--include-seed)
+          npx supabase db push "${args[@]}"
+
+      - name: Check the database
+        if: ${{ !inputs.dry_run }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: npx supabase db query --remote --read-only --file deploy/hosted/database-check.sql
+
+      - name: Set the secrets of the function
+        if: ${{ !inputs.dry_run }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          INBOUND_HMAC_SECRET: ${{ secrets.INBOUND_HMAC_SECRET }}
+        # Through a file only this user can read, so that the value is in no command line.
+        run: |
+          umask 077
+          file="$RUNNER_TEMP/function.env"
+          trap 'rm -f "$file"' EXIT
+          {
+            echo "INBOUND_HMAC_SECRET=$INBOUND_HMAC_SECRET"
+            echo 'INBOUND_COMPANY_SLUG=fixwell'
+            echo 'CLIENT_IP_HEADER=cf-connecting-ip'
+          } > "$file"
+          npx supabase secrets set --env-file "$file" --remote="$SUPABASE_PROJECT_REF" --yes > /dev/null
+
+      - name: Deploy the function
+        if: ${{ !inputs.dry_run }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        # verify_jwt comes from supabase/config.toml.
+        run: npx supabase functions deploy --use-api --remote="$SUPABASE_PROJECT_REF" --yes
+
+      - name: Upload the sample files
+        if: ${{ !inputs.dry_run && inputs.seed }}
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+        run: npm run seed:files
+
+      - name: Verify the deployment
+        if: ${{ !inputs.dry_run }}
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+          INBOUND_HMAC_SECRET: ${{ secrets.INBOUND_HMAC_SECRET }}
+          APP_URL: https://app.fixwelldemo.com
+          # Attempts to change a demo account sign out its users. A fresh project has none.
+          VERIFY_ACCOUNT_CHANGES: ${{ inputs.seed && '1' || '0' }}
+        run: |
+          # A new function and new settings take a moment to be served.
+          deadline=$((SECONDS + 90))
+          until [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${SUPABASE_URL%/}/functions/v1/inbound-inquiry")" = 405 ]; do
+            [ "$SECONDS" -lt "$deadline" ] || break
+            sleep 5
+          done
+          # The first rollout comes before the server has its settings: the app cannot pass yet.
+          page=$(curl -fsS --max-time 20 "$APP_URL/login" || true)
+          if [[ "$page" == *'database is not connected yet'* ]]; then
+            echo '::warning::The app is not connected to the database yet: its checks are left out'
+            unset APP_URL
+          fi
+          npm run -s verify:deployment

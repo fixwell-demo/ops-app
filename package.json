@@ -22,6 +22,7 @@
     "env:local": "node scripts/write-env-local.mjs",
     "send:inquiry": "node scripts/send-inquiry.mjs",
     "seed:files": "node scripts/seed-job-files.mjs",
+    "verify:deployment": "node scripts/verify-deployment.mjs",
     "gen:types": "supabase gen types typescript --local > src/lib/database.types.ts",
     "db:start": "supabase db start",
     "db:stop": "supabase stop",
