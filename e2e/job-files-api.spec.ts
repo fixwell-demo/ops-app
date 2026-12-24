@@ -63,8 +63,8 @@ test('nobody else can reach the files of a job: not tech2, not the other company
   const file = await addFile(request, 'fixwell.dispatcher', job.id);
   const path = file.object_path;
   // A row whose object is not stored yet: the one path the bucket would take an upload at. A
-  // user may hold only three, so those kept by the tests here are the manager's, not the
-  // dispatcher's who uploads through the app in other tests.
+  // user may hold only a few of these, so those kept by the tests here are the manager's, not
+  // the dispatcher's who uploads through the app in other tests.
   const pending = newFileRow('fixwell.manager', job.id);
   const added = await rest(request, 'fixwell.manager', 'POST', 'job_files', { data: pending });
   expect(added.status()).toBe(201);
