@@ -16,8 +16,7 @@ export function localEnv(name: string): string {
   return value;
 }
 
-export const webhookUrl = () =>
-  `${localEnv('NEXT_PUBLIC_SUPABASE_URL')}/functions/v1/inbound-inquiry`;
+export const webhookUrl = () => `${localEnv('SUPABASE_URL')}/functions/v1/inbound-inquiry`;
 
 /** An address no other test or run has, so that nobody else's refusals count against it. */
 export function newAddress(): string {
@@ -106,11 +105,11 @@ const tokens = new Map<Account, string>();
 
 /** The headers of a signed-in demo user: the publishable key and their own token. */
 async function sessionOf(request: APIRequestContext, account: Account) {
-  const apikey = localEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY');
+  const apikey = localEnv('SUPABASE_PUBLISHABLE_KEY');
   let token = tokens.get(account);
   if (!token) {
     const response = await request.post(
-      `${localEnv('NEXT_PUBLIC_SUPABASE_URL')}/auth/v1/token?grant_type=password`,
+      `${localEnv('SUPABASE_URL')}/auth/v1/token?grant_type=password`,
       {
         headers: { apikey },
         data: { email: `${account}@example.com`, password: DEMO_PASSWORD },
@@ -130,7 +129,7 @@ export async function rows(
   table: 'inquiries' | 'inbound_events' | 'reply_drafts' | 'outbox',
   filter: Record<string, string>,
 ): Promise<Record<string, unknown>[]> {
-  const response = await request.get(`${localEnv('NEXT_PUBLIC_SUPABASE_URL')}/rest/v1/${table}`, {
+  const response = await request.get(`${localEnv('SUPABASE_URL')}/rest/v1/${table}`, {
     headers: await sessionOf(request, account),
     params: { select: '*', ...filter },
   });
@@ -145,14 +144,11 @@ export async function updateInquiry(
   id: string,
   patch: Record<string, unknown>,
 ): Promise<void> {
-  const response = await request.patch(
-    `${localEnv('NEXT_PUBLIC_SUPABASE_URL')}/rest/v1/inquiries`,
-    {
-      headers: { ...(await sessionOf(request, account)), Prefer: 'return=representation' },
-      params: { id: `eq.${id}` },
-      data: patch,
-    },
-  );
+  const response = await request.patch(`${localEnv('SUPABASE_URL')}/rest/v1/inquiries`, {
+    headers: { ...(await sessionOf(request, account)), Prefer: 'return=representation' },
+    params: { id: `eq.${id}` },
+    data: patch,
+  });
   expect(response.status(), `changing an inquiry as ${account}`).toBe(200);
   expect(await response.json(), 'the changed rows').toHaveLength(1);
 }
@@ -169,10 +165,10 @@ async function deleteInquiries(
   filter: Record<string, string>,
   { kept = false } = {},
 ) {
-  const response = await request.delete(
-    `${localEnv('NEXT_PUBLIC_SUPABASE_URL')}/rest/v1/inquiries`,
-    { headers: await sessionOf(request, 'fixwell.manager'), params: filter },
-  );
+  const response = await request.delete(`${localEnv('SUPABASE_URL')}/rest/v1/inquiries`, {
+    headers: await sessionOf(request, 'fixwell.manager'),
+    params: filter,
+  });
   expect(response.ok(), 'deleting the inquiries of a test').toBe(true);
   if (kept) return;
   const left = await rows(request, 'fixwell.manager', 'inquiries', filter);

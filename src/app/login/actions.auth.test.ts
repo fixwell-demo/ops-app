@@ -17,8 +17,8 @@ vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
 let address = 0;
 
 beforeEach(() => {
-  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', BASE_URL);
-  vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'test-publishable-value');
+  vi.stubEnv('SUPABASE_URL', BASE_URL);
+  vi.stubEnv('SUPABASE_PUBLISHABLE_KEY', 'test-publishable-value');
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.mocked(headers).mockResolvedValue(

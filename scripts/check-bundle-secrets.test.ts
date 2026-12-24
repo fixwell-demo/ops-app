@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { findLeaks, SERVER_ONLY_ENV } from './check-bundle-secrets.mjs';
+import { findLeaks, RUNTIME_ENV, SERVER_ONLY_ENV } from './check-bundle-secrets.mjs';
 
 const SECRET = 'planted-sentinel-value';
 const script = fileURLToPath(new URL('./check-bundle-secrets.mjs', import.meta.url));
@@ -120,5 +120,65 @@ describe('command line', () => {
     await plant('.next/static/chunks/clean.js', 'const a = 1;');
 
     expect(run({ STRIPE_SECRET_KEY: 'short' }).status).toBe(1);
+  });
+
+  describe('values that are read at run time', () => {
+    const URL_VALUE = 'https://bundle-check-sentinel.supabase.invalid';
+    const env = { STRIPE_SECRET_KEY: SECRET, SUPABASE_URL: URL_VALUE };
+
+    it('are the two Supabase settings, and verify:bundle builds with a value for each', async () => {
+      const manifest = await readFile(new URL('../package.json', import.meta.url), 'utf8');
+      const { scripts } = JSON.parse(manifest) as { scripts: Record<string, string> };
+
+      expect(RUNTIME_ENV).toEqual(['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY']);
+      for (const name of RUNTIME_ENV) {
+        expect(scripts['verify:bundle']).toMatch(new RegExp(` ${name}=\\S*bundle-check-sentinel`));
+      }
+    });
+
+    it.each(['server/app/page.js', 'standalone/server.js', 'static/chunks/a.js'])(
+      'must not be built into .next/%s',
+      async (path) => {
+        await plant('.next/static/chunks/clean.js', 'const a = 1;');
+        await plant(`.next/${path}`, `const u="${URL_VALUE}";`);
+
+        const { status, output } = run(env);
+
+        expect(status).toBe(1);
+        expect(output).toContain('SUPABASE_URL');
+        expect(output).toContain(join('.next', ...path.split('/')));
+        expect(output).not.toContain(URL_VALUE);
+      },
+    );
+
+    it('pass when the build output does not hold them', async () => {
+      await plant('.next/static/chunks/clean.js', 'const a = 1;');
+      await plant('.next/server/app/page.js', 'const u = process.env.SUPABASE_URL;');
+
+      const { status, output } = run(env);
+
+      expect(status).toBe(0);
+      expect(output).toContain('SUPABASE_URL');
+    });
+
+    // The standalone server gets a copy of package.json, where verify:bundle names the values.
+    it('ignore the copy of package.json, and only that one', async () => {
+      await plant('.next/static/chunks/clean.js', 'const a = 1;');
+      await plant('.next/standalone/package.json', `"SUPABASE_URL=${URL_VALUE}"`);
+
+      expect(run(env).status).toBe(0);
+
+      await plant('.next/server/package.json', URL_VALUE);
+
+      expect(run(env).status).toBe(1);
+    });
+
+    // The server output may name server-only values: only the client bundle is searched for them.
+    it('do not widen the search for server-only values', async () => {
+      await plant('.next/static/chunks/clean.js', 'const a = 1;');
+      await plant('.next/server/app/page.js', SECRET);
+
+      expect(run(env).status).toBe(0);
+    });
   });
 });

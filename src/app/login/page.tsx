@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { roleHome } from '@/lib/auth/permissions';
 import { getSessionContext } from '@/lib/auth/session';
+import { supabaseConfig } from '@/lib/env';
 import { AuthUnavailableError } from '@/lib/supabase/auth-fetch';
 import { AuthUnavailableNotice } from '@/components/auth-unavailable';
 import { LoginForms } from './login-forms';
@@ -14,6 +15,17 @@ export default async function LoginPage({
 }: {
   searchParams: Promise<{ next?: string | string[] }>;
 }) {
+  if (!supabaseConfig()) {
+    return (
+      <main>
+        <h1 className="text-3xl font-bold tracking-tight">Sign in</h1>
+        <p role="status" className="mt-4 rounded-md border border-slate-300 bg-white p-3">
+          The demo&apos;s database is not connected yet. Sign-in will work once it is.
+        </p>
+      </main>
+    );
+  }
+
   // Without an answer the form is still shown: nobody is redirected, so nothing loops.
   const session = await getSessionContext().catch((error: unknown) => {
     if (error instanceof AuthUnavailableError) return 'unavailable' as const;

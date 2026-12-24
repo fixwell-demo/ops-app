@@ -24,7 +24,18 @@ const STATUS: Record<LiveState, { text: string; dot: string }> = {
  * Listens on the company's job channel and has the server render the board again. A message
  * is only a signal: what is shown always comes from the server, under row-level security.
  */
-export function LiveBoard({ topic, children }: { topic: string; children: ReactNode }) {
+export function LiveBoard({
+  topic,
+  supabaseUrl,
+  publishableKey,
+  children,
+}: {
+  topic: string;
+  // Two strings, not one object: a new object on every render would reconnect the channel.
+  supabaseUrl: string;
+  publishableKey: string;
+  children: ReactNode;
+}) {
   const router = useRouter();
   const [state, setState] = useState<LiveState>('connecting');
   const [messages, setMessages] = useState(0);
@@ -42,7 +53,7 @@ export function LiveBoard({ topic, children }: { topic: string; children: ReactN
     // The board is on the screen, so the next failure to load it starts its retries over.
     boardRetry.reset();
 
-    const supabase = createClient();
+    const supabase = createClient({ url: supabaseUrl, publishableKey });
     const highlights = createHighlights(setChanged);
     highlightsRef.current = highlights;
     const scheduler = createRefreshScheduler(() => {
@@ -94,7 +105,7 @@ export function LiveBoard({ topic, children }: { topic: string; children: ReactN
       scheduler.dispose();
       highlights.dispose();
     };
-  }, [topic, router]);
+  }, [topic, router, supabaseUrl, publishableKey]);
 
   return (
     <>

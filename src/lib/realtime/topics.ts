@@ -15,7 +15,8 @@ export type JobChange = {
   status: Database['public']['Enums']['job_status'] | null;
 };
 
-// One schema per field and no z.object(): it runs in the browser (see lib/env.ts).
+// One schema per field and no z.object(): it runs in the browser, where zod's object parser
+// probes for eval, which the Content-Security-Policy reports as a violation.
 const jobId = z.uuid();
 const op = z.enum(['INSERT', 'UPDATE', 'DELETE']);
 const status = z.enum(Constants.public.Enums.job_status).nullable();

@@ -7,8 +7,8 @@ import { proxy } from './proxy';
 const upstream = vi.fn<typeof fetch>();
 
 beforeEach(() => {
-  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://127.0.0.1:54321');
-  vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'test-publishable-value');
+  vi.stubEnv('SUPABASE_URL', 'http://127.0.0.1:54321');
+  vi.stubEnv('SUPABASE_PUBLISHABLE_KEY', 'test-publishable-value');
   upstream.mockReset();
   vi.stubGlobal('fetch', upstream);
   vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -10,9 +10,16 @@ export const SERVER_ONLY_ENV = [
   'INBOUND_HMAC_SECRET',
 ];
 
+// Read by the server while it runs, so no part of the build output may hold them: not the
+// client bundle and not the server's own files. verify:bundle builds with made-up values.
+export const RUNTIME_ENV = ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'];
+
 // Shorter values would match ordinary code by chance.
 const MIN_SECRET_LENGTH = 8;
-const BUNDLE_DIR = join('.next', 'static');
+const BUILD_DIR = '.next';
+const BUNDLE_DIR = join(BUILD_DIR, 'static');
+// A copy of the manifest, which holds the verify:bundle command and so the made-up values.
+const MANIFEST_COPY = join(BUILD_DIR, 'standalone', 'package.json');
 
 /** @param {string} dir */
 async function listFiles(dir) {
@@ -46,14 +53,20 @@ export async function findLeaks(dir, secrets) {
   return scan(await listFiles(dir), secrets);
 }
 
+/** @param {string[]} names */
+function valuesOf(names) {
+  /** @type {Record<string, string>} */
+  const values = {};
+  for (const name of names) {
+    const value = process.env[name];
+    if (value && value.length >= MIN_SECRET_LENGTH) values[name] = value;
+  }
+  return values;
+}
+
 /** @returns {Promise<number>} process exit code */
 async function main() {
-  /** @type {Record<string, string>} */
-  const secrets = {};
-  for (const name of SERVER_ONLY_ENV) {
-    const value = process.env[name];
-    if (value && value.length >= MIN_SECRET_LENGTH) secrets[name] = value;
-  }
+  const secrets = valuesOf(SERVER_ONLY_ENV);
   const names = Object.keys(secrets);
   if (names.length === 0) {
     console.error(
@@ -80,7 +93,20 @@ async function main() {
     return 1;
   }
 
+  const runtime = valuesOf(RUNTIME_ENV);
+  const output = (await listFiles(BUILD_DIR)).filter((file) => file !== MANIFEST_COPY);
+  const baked = await scan(output, runtime);
+  if (baked.length > 0) {
+    console.error('Bundle check failed: run-time settings were built into the output.');
+    for (const { name, file } of baked) console.error(`  ${name} in ${file}`);
+    return 1;
+  }
+
   console.log(`Bundle check passed: ${files.length} file(s) checked for ${names.join(', ')}.`);
+  const runtimeNames = Object.keys(runtime);
+  if (runtimeNames.length > 0) {
+    console.log(`Nothing of ${runtimeNames.join(', ')} is built into ${BUILD_DIR}.`);
+  }
   return 0;
 }
 

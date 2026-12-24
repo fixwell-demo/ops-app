@@ -2,7 +2,7 @@ import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import type { Database } from '@/lib/database.types';
 import { clientAddress } from '@/lib/client-address';
-import { publicEnv } from '@/lib/env';
+import { requireSupabaseConfig } from '@/lib/env';
 import {
   AUTH_TIMEOUT_MS,
   AuthUnavailableError,
@@ -33,37 +33,31 @@ export async function updateSession(
   request: NextRequest,
   response: NextResponse,
 ): Promise<{ response: NextResponse; userId: string | null; unavailable?: boolean }> {
+  const { url, publishableKey } = requireSupabaseConfig();
   let current = response;
   const authFetch = createAuthFetch(clientAddress(request.headers), {
     timeoutMs: AUTH_TIMEOUT_MS,
   });
 
-  const supabase = createServerClient<Database>(
-    publicEnv.NEXT_PUBLIC_SUPABASE_URL,
-    publicEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
-    {
-      global: { fetch: authFetch },
-      cookies: {
-        getAll: () => request.cookies.getAll(),
-        setAll: (cookiesToSet, headers) => {
-          // The library empties the session after any refused refresh, this server's own
-          // limit included. Without a verdict from the auth service the cookie stays.
-          if (authFetch.refreshFailed() && cookiesToSet.every(({ value }) => !value)) return;
-          for (const { name, value } of cookiesToSet) request.cookies.set(name, value);
-          // Built again so that rendering sees the new cookies on the request.
-          current = carryOver(
-            current,
-            NextResponse.next({ request: { headers: request.headers } }),
-          );
-          for (const { name, value, options } of cookiesToSet) {
-            current.cookies.set(name, value, options);
-          }
-          // Cache headers that keep a response with a session cookie out of shared caches.
-          for (const [key, value] of Object.entries(headers)) current.headers.set(key, value);
-        },
+  const supabase = createServerClient<Database>(url, publishableKey, {
+    global: { fetch: authFetch },
+    cookies: {
+      getAll: () => request.cookies.getAll(),
+      setAll: (cookiesToSet, headers) => {
+        // The library empties the session after any refused refresh, this server's own
+        // limit included. Without a verdict from the auth service the cookie stays.
+        if (authFetch.refreshFailed() && cookiesToSet.every(({ value }) => !value)) return;
+        for (const { name, value } of cookiesToSet) request.cookies.set(name, value);
+        // Built again so that rendering sees the new cookies on the request.
+        current = carryOver(current, NextResponse.next({ request: { headers: request.headers } }));
+        for (const { name, value, options } of cookiesToSet) {
+          current.cookies.set(name, value, options);
+        }
+        // Cache headers that keep a response with a session cookie out of shared caches.
+        for (const [key, value] of Object.entries(headers)) current.headers.set(key, value);
       },
     },
-  );
+  });
 
   // getClaims() verifies the token; getSession() would trust whatever the cookie says.
   // It must run right after the client is created, so a refresh lands in `current`.

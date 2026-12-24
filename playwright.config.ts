@@ -1,7 +1,9 @@
 import { defineConfig } from '@playwright/test';
 import { SENTINEL_ENV } from './e2e/sentinels';
 
-const baseURL = 'http://localhost:3100';
+// Set to test an app that is already running, such as the container. No server is started then.
+const external = process.env.PLAYWRIGHT_BASE_URL;
+const baseURL = external || 'http://localhost:3100';
 // Plain HTTP against the inbound webhook: no viewport, so it runs once.
 const apiTests = '**/webhook.spec.ts';
 
@@ -22,12 +24,14 @@ export default defineConfig({
     },
   ],
   // The production build, so the tests see the real Content-Security-Policy.
-  webServer: {
-    command: 'npm run build && npm run start',
-    url: baseURL,
-    // A server already running would not have the sentinel values the tests look for.
-    reuseExistingServer: false,
-    env: SENTINEL_ENV,
-    timeout: 180_000,
-  },
+  webServer: external
+    ? undefined
+    : {
+        command: 'npm run build && npm run start',
+        url: baseURL,
+        // A server already running would not have the sentinel values the tests look for.
+        reuseExistingServer: false,
+        env: SENTINEL_ENV,
+        timeout: 180_000,
+      },
 });

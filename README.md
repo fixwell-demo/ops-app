@@ -122,7 +122,7 @@ Prerequisites: Node 22 and Docker.
 ```sh
 npm ci
 npm run stack:start   # local Supabase: database, auth, REST, realtime, storage
-npm run env:local     # writes the local URL and publishable key to .env.local
+npm run env:local     # writes SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to .env.local
 npm run dev
 ```
 
@@ -143,7 +143,8 @@ It covers:
 - ESLint, the TypeScript type check and Prettier
 - Vitest unit tests: input schemas, the permission table, every server action's
   forbidden-role and invalid-input branches, the rate limiter, the request proxy
-- A bundle check that no server-only secret reaches client JavaScript
+- A bundle check that no server-only secret reaches client JavaScript, and that the Supabase
+  settings are not built into the output
 - pgTAP database tests: every row-level security policy for every role, from both companies
 - Playwright on desktop and on a 375 px phone viewport: sign-in per role, tenant
   isolation, the inquiry-to-job workflow, session protection, the live job board across two
@@ -154,6 +155,11 @@ It covers:
 
 Settings come from environment variables. Copy `.env.example` to `.env` and fill it
 in. No secret is stored in this repository.
+
+`SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are read while the app runs, never at build
+time, so one image works everywhere. Without them the app still starts: the home page and
+`/api/health` work, the login page says the database is not connected, and the other pages
+answer 503.
 
 ## Licence
 

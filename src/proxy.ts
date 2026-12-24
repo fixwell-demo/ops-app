@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { publicEnv } from '@/lib/env';
+import { supabaseConfig } from '@/lib/env';
 import { buildCsp } from '@/lib/security/csp';
 import { carryOver, updateSession } from '@/lib/supabase/proxy';
 
@@ -16,15 +16,6 @@ const isActionRequest = (request: NextRequest) =>
   request.method === 'POST' &&
   (request.headers.has('next-action') ||
     (request.headers.get('content-type')?.startsWith('multipart/form-data') ?? false));
-
-/** Undefined when not configured, so that public pages still render. */
-function supabaseUrl(): string | undefined {
-  try {
-    return publicEnv.NEXT_PUBLIC_SUPABASE_URL;
-  } catch {
-    return undefined;
-  }
-}
 
 async function checkSession(request: NextRequest, response: NextResponse) {
   try {
@@ -43,7 +34,7 @@ async function checkSession(request: NextRequest, response: NextResponse) {
 // Reloads itself, so a page comes back when the service does. It also stands in for a refresh
 // of an open page: Next's router loads a response it cannot read as a document. No script and
 // no style: the policy would refuse them.
-const UNAVAILABLE_PAGE = `<!doctype html>
+const unavailablePage = (message: string) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -56,15 +47,18 @@ const UNAVAILABLE_PAGE = `<!doctype html>
 <body>
 <p>Fictional company, demo data</p>
 <main>
-<p>The sign-in service is not responding. Try again in a moment.</p>
+<p>${message}</p>
 </main>
 </body>
 </html>
 `;
 
+const OUTAGE = 'The sign-in service is not responding. Try again in a moment.';
+const NOT_CONNECTED = "The demo's database is not connected yet.";
+
 // Not a redirect to /login: that page may then find a session and send the visitor straight back.
-function unavailable(csp: string): NextResponse {
-  return new NextResponse(UNAVAILABLE_PAGE, {
+function unavailable(csp: string, message: string): NextResponse {
+  return new NextResponse(unavailablePage(message), {
     status: 503,
     headers: {
       'Cache-Control': 'no-store',
@@ -77,10 +71,11 @@ function unavailable(csp: string): NextResponse {
 
 export async function proxy(request: NextRequest): Promise<NextResponse> {
   const nonce = Buffer.from(crypto.randomUUID()).toString('base64');
+  const config = supabaseConfig();
   const csp = buildCsp({
     nonce,
     isDev: process.env.NODE_ENV === 'development',
-    supabaseUrl: supabaseUrl(),
+    supabaseUrl: config?.url,
   });
 
   // Next reads the nonce from the request header and puts it on its own scripts.
@@ -89,13 +84,16 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   const next = NextResponse.next({ request: { headers: request.headers } });
   next.headers.set('Content-Security-Policy', csp);
 
-  const { response, userId, failed } = await checkSession(request, next);
   const { pathname, search } = request.nextUrl;
+  // Without settings there is no session to check, and no action on these paths can work.
+  if (!config) return isProtected(pathname) ? unavailable(csp, NOT_CONNECTED) : next;
+
+  const { response, userId, failed } = await checkSession(request, next);
   if (userId !== null || !isProtected(pathname)) return response;
   // Actions check the caller themselves. Sign-out has to run without a session, to drop the
   // cookie, and a redirect would replay the POST at /login.
   if (isActionRequest(request)) return response;
-  if (failed) return carryOver(response, unavailable(csp));
+  if (failed) return carryOver(response, unavailable(csp, OUTAGE));
 
   const login = new URL('/login', request.url);
   login.searchParams.set('next', `${pathname}${search}`);
