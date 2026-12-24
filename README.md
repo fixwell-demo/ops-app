@@ -69,6 +69,15 @@ server, and row-level security enforces the same rules in the database. Sign-in 
 limited per visitor, and the session is verified on every request before a protected
 page is rendered.
 
+## Live job board
+
+`/board` shows the company's jobs by status and changes on its own when anyone in the company creates, changes or deletes a job.
+
+- A database trigger sends a signal (job id, operation and status, never the row) on the private Realtime channel `company:<id>:jobs`.
+- Only the office roles of that company can listen (admin, manager, dispatcher), enforced by a policy on `realtime.messages`. No client can send.
+- On a signal the page has its server-rendered data read again, so what a visitor sees is always what row-level security returns to them.
+- Migration: `supabase/migrations/20261224105135_realtime_job_board.sql`. Tests: `supabase/tests/080_realtime_jobs.test.sql` and `e2e/board.spec.ts`.
+
 ## Running it locally
 
 Prerequisites: Node 22 and Docker.
@@ -100,7 +109,8 @@ It covers:
 - A bundle check that no server-only secret reaches client JavaScript
 - pgTAP database tests: every row-level security policy for every role, from both companies
 - Playwright on desktop and on a 375 px phone viewport: sign-in per role, tenant
-  isolation, the inquiry-to-job workflow, session protection
+  isolation, the inquiry-to-job workflow, session protection, the live job board across two
+  sessions and two companies
 
 ## Configuration
 
