@@ -125,7 +125,22 @@ describe('a signed event', () => {
         message: 'The kitchen tap drips.\n\nPostcode: NB1 2AB',
       },
       p_summary: { name: 'A*** P***', email: 'a***@e***.com', service: 'plumbing' },
+      p_duration_ms: 0,
     } satisfies IngestArgs);
+  });
+
+  // The clock is read when handling starts and again just before the database call.
+  it.each([
+    [42.4, 42],
+    [-5, 0],
+    [700_000, 600_000],
+  ])('passes the time taken to the database: %i ms as %i', async (taken, passed) => {
+    let reads = 0;
+    const { handler, ingest } = setup({ now: () => NOW_MS + (reads++ > 1 ? taken : 0) });
+
+    await handler(await request());
+
+    expect(ingest.mock.calls[0][0].p_duration_ms).toBe(passed);
   });
 
   it('is verified against the bytes sent, not a re-serialisation', async () => {
