@@ -2,6 +2,9 @@
 // API, tenant isolation, Realtime, Storage, the webhook, the run log and, with APP_URL, the app.
 //   SUPABASE_URL=... SUPABASE_PUBLISHABLE_KEY=... npm run verify:deployment
 // APP_URL adds the app checks, INBOUND_HMAC_SECRET the signed deliveries to the webhook.
+// --account-changes (or VERIFY_ACCOUNT_CHANGES=1) adds the attempts to change a demo account. The
+// auth service ends every other session of an account whose password is sent to it, so they sign
+// out whoever is using that demo login.
 // It uses public values and the published demo logins only, never the secret key.
 // One line per check, "ok | FAIL | skip  <name>  <detail>", and exit code 1 if any failed.
 // A detail is made of statuses, error codes and counts: no message of a service is printed, since
@@ -9,11 +12,14 @@
 //
 // What it writes: a note on one job (put back), an inquiry through the webhook (the nightly reset
 // removes it) and rows of the run log. Everything else is an attempt that has to be refused.
+// A check passes on the answer it names and on nothing else: no answer, a renamed endpoint and a
+// fault of a service are failures.
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { createClient } from '@supabase/supabase-js';
 import { PASSWORD, PNG, rowFor, SAMPLES } from './seed-job-files.mjs';
 import { buildRequest } from './send-inquiry.mjs';
@@ -56,6 +62,77 @@ export class Skipped extends Error {}
 
 function ensure(condition, detail) {
   if (!condition) throw new Failed(detail);
+}
+
+/** What refuses each kind of request: the HTTP status and the code of the service. */
+const REFUSALS = {
+  // 401 without a session, 403 with one: PostgREST for Postgres's "insufficient privilege".
+  dataApi: [
+    [401, '42501'],
+    [403, '42501'],
+  ],
+  unexposedSchema: [[406, 'PGRST106']],
+  wrongPassword: [[400, 'invalid_credentials']],
+  signUp: [[422, 'signup_disabled']],
+  anonymousSignIn: [
+    [422, 'anonymous_provider_disabled'],
+    [422, 'signup_disabled'],
+  ],
+  // Storage answers 400 and says in the code what it means. A route it does not have is a 404.
+  storageRead: [[400, 'NoSuchKey']],
+  storageWrite: [[400, 'AccessDenied']],
+  // A copy is refused at the source, which the caller cannot see, or at the destination.
+  storageCopy: [
+    [400, 'NoSuchKey'],
+    [400, 'AccessDenied'],
+  ],
+  publicUrl: [[400, 'NoSuchBucket']],
+};
+
+/** How Realtime words the refusal of a channel. */
+const JOIN_REFUSALS = { private: 'Unauthorized:', public: 'PrivateOnly:' };
+
+/** The accepted message of Realtime's HTTP broadcast, whether or not the sender may send it. */
+const BROADCAST_ACCEPTED = 202;
+
+/**
+ * Passes only on a refusal of the kind named. The status is read from the error, or else from the
+ * answer around it, which is where PostgREST's client puts it.
+ *
+ * @param {keyof typeof REFUSALS} kind
+ * @param {{ error: { status?: number, code?: string } | null, status?: number }} answer
+ * @param {string} [what] put before the detail of a failure
+ */
+export function refusalOf(kind, answer, what) {
+  const said = (detail) => (what ? `${what}: ${detail}` : detail);
+  const { error } = answer;
+  ensure(error, said('it went through'));
+  const status = error.status ?? answer.status;
+  const got = `${status || 'no answer'} ${error.code || ''}`.trim();
+  ensure(
+    REFUSALS[kind].some(([one, code]) => one === status && code === error.code),
+    said(`not the refusal expected: ${got}`),
+  );
+  return got;
+}
+
+/**
+ * A socket that fails to open ends in CHANNEL_ERROR too, so the reason has to be the refusal.
+ *
+ * @param {keyof typeof JOIN_REFUSALS} kind
+ * @param {{ status: string, error?: Error }} join
+ */
+export function joinRefusalOf(kind, { status, error }) {
+  ensure(status !== 'SUBSCRIBED', 'it joined');
+  ensure(
+    status === 'CHANNEL_ERROR' && error?.message?.startsWith(JOIN_REFUSALS[kind]),
+    `not refused: ${status}`,
+  );
+  return 'refused';
+}
+
+export function ensureStatus(what, status, expected) {
+  ensure(status === expected, `${what}: ${status || 'no answer'}, not ${expected}`);
 }
 
 /** @param {'ok' | 'FAIL' | 'skip'} status */
@@ -185,6 +262,10 @@ function createContext(env) {
       if (!sessions.has(account)) sessions.set(account, signIn(account));
       return sessions.get(account);
     },
+    /** For a session the service may have ended: the next `session` signs in again. */
+    forget(account) {
+      sessions.delete(account);
+    },
     async close() {
       // This session only: the default would sign out every visitor using the same login.
       await Promise.allSettled(
@@ -204,7 +285,7 @@ async function rowsOf(query, what) {
   return data;
 }
 
-async function authChecks({ check }, context) {
+async function authChecks({ check }, context, accountChanges) {
   for (const account of DEMO_ACCOUNTS) {
     await check(`auth: demo login ${account}`, async () => {
       await context.session(account);
@@ -217,9 +298,7 @@ async function authChecks({ check }, context) {
       const { error } = await context
         .newClient()
         .auth.signInWithPassword({ email: emailOf(account), password: PASSWORD });
-      ensure(error, 'it signed in');
-      ensure(error.code === 'invalid_credentials', `not the refusal expected: ${error.code}`);
-      return error.code;
+      return refusalOf('wrongPassword', { error });
     });
   }
 
@@ -228,65 +307,70 @@ async function authChecks({ check }, context) {
       email: `verify-${randomUUID()}@example.com`,
       password: `Aa1-${randomUUID()}`,
     });
-    ensure(error, 'an account was created');
-    ensure(error.code === 'signup_disabled', `not the refusal expected: ${error.code}`);
-    return error.code;
+    return refusalOf('signUp', { error });
   });
 
   await check('auth: anonymous sign-in refused', async () => {
     const { error } = await context.newClient().auth.signInAnonymously();
-    ensure(error, 'an anonymous session was given');
-    ensure(
-      error.code === 'anonymous_provider_disabled' || error.code === 'signup_disabled',
-      `not the refusal expected: ${error.code}`,
-    );
-    return error.code;
+    return refusalOf('anonymousSignIn', { error });
   });
 
-  await check('auth: a demo account cannot be changed', async () => {
-    const account = 'fixwell.tech2';
-    const { token } = await context.signIn(account);
-    const user = async (method, body) => {
-      const response = await timedFetch(`${context.url}/auth/v1/user`, {
-        method,
-        headers: {
-          apikey: context.key,
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: body && JSON.stringify(body),
-      });
-      return { status: response.status, body: await response.json() };
-    };
-    const before = await user('GET');
-    ensure(before.status === 200, `reading the user: ${before.status}`);
+  await accountChangeChecks({ check }, context, accountChanges);
+}
 
-    const marker = `verify-${randomUUID()}`;
-    // Each of these may be accepted or refused: what counts is that nothing changes.
-    const answers = [];
-    for (const change of [
-      { password: marker },
-      { data: { verification: marker } },
-      { phone: '15550142000' },
-      { email: `${marker}@example.com` },
-    ]) {
-      answers.push((await user('PUT', change)).status);
-    }
-    // Password and metadata have to reach the database for "unchanged" to mean something. The
-    // other two send a message first, which fails where no mail or SMS provider is set up.
-    ensure(answers[0] < 500 && answers[1] < 500, `changes answered ${answers.join(' ')}`);
+const CHANGED_ACCOUNT = 'fixwell.tech2';
+const ACCOUNT_CHANGES = {
+  password: (marker) => ({ password: marker }),
+  email: (marker) => ({ email: `${marker}@example.com` }),
+  metadata: (marker) => ({ data: { verification: marker } }),
+};
 
-    const after = await user('GET');
-    ensure(after.status === 200, `reading the user back: ${after.status}`);
-    for (const field of ['email', 'phone', 'new_email', 'new_phone', 'user_metadata']) {
-      ensure(
-        JSON.stringify(after.body[field]) === JSON.stringify(before.body[field]),
-        `${field} changed`,
-      );
-    }
-    await context.signIn(account);
-    return `unchanged after ${answers.join(' ')}`;
-  });
+async function accountChangeChecks({ check }, context, enabled) {
+  // One session for all three: a change of password ends every session but the one that asked.
+  let own;
+  const userWith = (token) => async (method, body) => {
+    const response = await timedFetch(`${context.url}/auth/v1/user`, {
+      method,
+      headers: {
+        apikey: context.key,
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: body && JSON.stringify(body),
+    });
+    const { status } = response;
+    return { status, body: status === 200 ? await response.json() : undefined };
+  };
+
+  for (const [what, change] of Object.entries(ACCOUNT_CHANGES)) {
+    await check(`auth: the ${what} of a demo account cannot be changed`, async () => {
+      if (!enabled) {
+        throw new Skipped(
+          'signs out other sessions of a shared demo login; run by hand with --account-changes',
+        );
+      }
+      own ??= await context.signIn(CHANGED_ACCOUNT);
+      const user = userWith(own.token);
+      const before = await user('GET');
+      ensureStatus('reading the user', before.status, 200);
+      // Accepted by the service and undone by the database. Refused, it never got that far.
+      const answer = await user('PUT', change(`verify-${randomUUID()}`));
+      ensureStatus(`the change of ${what}`, answer.status, 200);
+      const after = await user('GET');
+      ensureStatus('reading the user back', after.status, 200);
+      for (const field of ['email', 'phone', 'new_email', 'new_phone', 'user_metadata']) {
+        ensure(
+          JSON.stringify(after.body[field]) === JSON.stringify(before.body[field]),
+          `${field} changed`,
+        );
+      }
+      // The published password still signs in.
+      await context.signIn(CHANGED_ACCOUNT);
+      return 'accepted, unchanged afterwards';
+    });
+  }
+  // The checks after these must not use a session from before the change.
+  if (enabled) context.forget(CHANGED_ACCOUNT);
 }
 
 const INGEST_ARGS = {
@@ -312,9 +396,7 @@ async function dataApiChecks({ check }, context) {
   for (const table of TABLES) {
     await check(`data api: ${table} closed without a session`, async () => {
       const { error, status } = await context.anon.from(table).select('*').limit(1);
-      ensure(error, 'it can be read');
-      ensure(error.code === '42501', `not the refusal expected: ${error.code || status}`);
-      return `${status} ${error.code}`;
+      return refusalOf('dataApi', { error, status });
     });
   }
 
@@ -324,9 +406,7 @@ async function dataApiChecks({ check }, context) {
         const client =
           caller === 'anonymous' ? context.anon : (await context.session(caller)).client;
         const { error, status } = await client.rpc(name, args, options);
-        ensure(error, 'the call went through');
-        ensure(error.code === '42501', `not the refusal expected: ${error.code || status}`);
-        return `${status} ${error.code}`;
+        return refusalOf('dataApi', { error, status });
       });
     }
   }
@@ -342,9 +422,7 @@ async function dataApiChecks({ check }, context) {
 
   await check('data api: schema realtime not exposed', async () => {
     const { error, status } = await context.anon.schema('realtime').from('messages').select('id');
-    ensure(error, 'it can be queried');
-    ensure(error.code === 'PGRST106', `not the refusal expected: ${error.code || status}`);
-    return error.code;
+    return refusalOf('unexposedSchema', { error, status });
   });
 }
 
@@ -362,14 +440,18 @@ async function isolationChecks({ check }, context) {
     });
   }
 
-  for (const table of ['inquiries', 'jobs', 'reply_drafts', 'job_files', 'inbound_events']) {
+  // inbound_events is not here: the seed has none. The webhook checks cover it.
+  for (const table of ['inquiries', 'jobs', 'reply_drafts', 'job_files']) {
     await check(`isolation: fixwell.manager reads no harbourline ${table}`, async () => {
-      const { client } = await context.session('fixwell.manager');
-      const rows = await rowsOf(
-        client.from(table).select('company_id').eq('company_id', COMPANY_IDS.harbourline),
-        table,
-      );
-      ensure(rows.length === 0, `${rows.length} rows`);
+      const harbourlineRows = async (account) => {
+        const { client } = await context.session(account);
+        const query = client.from(table).select('company_id');
+        return (await rowsOf(query.eq('company_id', COMPANY_IDS.harbourline), table)).length;
+      };
+      // No rows says something only where there are some.
+      ensure((await harbourlineRows('harbourline.manager')) > 0, 'harbourline has no row to hide');
+      const rows = await harbourlineRows('fixwell.manager');
+      ensure(rows === 0, `${rows} rows`);
       return 'no rows';
     });
   }
@@ -395,12 +477,11 @@ function join(channel) {
   });
 }
 
-async function expectRefusedJoin(client, topic, config) {
-  const channel = client.channel(topic, { config });
-  const { status } = await join(channel);
+async function expectRefusedJoin(client, topic, kind) {
+  const channel = client.channel(topic, { config: { private: kind === 'private' } });
+  const outcome = await join(channel);
   await client.removeChannel(channel);
-  ensure(status === 'CHANNEL_ERROR', status === 'SUBSCRIBED' ? 'it joined' : status);
-  return 'refused';
+  return joinRefusalOf(kind, outcome);
 }
 
 async function waitFor(condition, ms) {
@@ -412,7 +493,6 @@ async function waitFor(condition, ms) {
 async function realtimeChecks({ check }, context) {
   const topic = `company:${COMPANY_IDS.fixwell}:jobs`;
   const received = [];
-  let listening = false;
 
   const listen = async () => {
     const { client } = await context.session('fixwell.dispatcher');
@@ -421,7 +501,6 @@ async function realtimeChecks({ check }, context) {
     channel.on('broadcast', { event: 'job_changed' }, ({ payload }) => received.push(payload));
     const { status } = await join(channel);
     ensure(status === 'SUBSCRIBED', status);
-    listening = true;
   };
 
   await check('realtime: fixwell.dispatcher receives a job change', async () => {
@@ -462,12 +541,13 @@ async function realtimeChecks({ check }, context) {
     await check(`realtime: ${account} refused the fixwell channel`, async () => {
       const { client } = await context.session(account);
       await client.realtime.setAuth();
-      return expectRefusedJoin(client, topic, { private: true });
+      return expectRefusedJoin(client, topic, 'private');
     });
   }
 
   await check('realtime: a broadcast from a client is not delivered', async () => {
-    ensure(listening, 'nobody is listening');
+    // Silence says something only if the listener has been hearing the database.
+    ensure(received.length > 0, 'the listener has received nothing');
     const marker = randomUUID();
     // A client of its own, joined like a board, and the HTTP endpoint beside the socket.
     const { client, token } = await context.signIn('fixwell.manager');
@@ -475,7 +555,12 @@ async function realtimeChecks({ check }, context) {
     const channel = client.channel(topic, { config: { private: true } });
     const { status } = await join(channel);
     ensure(status === 'SUBSCRIBED', `the sender: ${status}`);
-    await channel.send({ type: 'broadcast', event: 'job_changed', payload: { marker } });
+    const sent = await channel.send({
+      type: 'broadcast',
+      event: 'job_changed',
+      payload: { marker },
+    });
+    ensure(sent === 'ok', `send over the socket: ${sent}`);
     const posted = await timedFetch(`${context.url}/realtime/v1/api/broadcast`, {
       method: 'POST',
       headers: {
@@ -487,7 +572,7 @@ async function realtimeChecks({ check }, context) {
         messages: [{ topic, event: 'job_changed', payload: { marker }, private: true }],
       }),
     });
-    ensure(posted.status < 500, `broadcast endpoint ${posted.status}`);
+    ensureStatus('broadcast endpoint', posted.status, BROADCAST_ACCEPTED);
     const arrived = await waitFor(
       () => received.some((signal) => signal?.marker === marker),
       SILENCE_MS,
@@ -499,15 +584,8 @@ async function realtimeChecks({ check }, context) {
   await check('realtime: public channels are off', async () => {
     // The local stack has no such switch.
     if (isLocal(context.url)) throw new Skipped('local stack: a setting of the hosted project');
-    return expectRefusedJoin(context.newClient(), `verify-${randomUUID()}`, { private: false });
+    return expectRefusedJoin(context.newClient(), `verify-${randomUUID()}`, 'public');
   });
-}
-
-/** A refusal of Storage, as opposed to a request that did not get an answer. */
-function ensureRefused(error, what) {
-  ensure(error, `${what} went through`);
-  const status = String(error.statusCode ?? error.status);
-  ensure(['400', '403', '404'].includes(status), `${what}: ${status}`);
 }
 
 async function storageChecks({ check }, context) {
@@ -516,9 +594,10 @@ async function storageChecks({ check }, context) {
   const folder = path.slice(0, path.lastIndexOf('/'));
   const name = path.slice(folder.length + 1);
   const listed = async (client) => {
+    // Row-level security empties a listing and raises no error.
     const { data, error } = await client.storage.from(BUCKET).list(folder);
-    if (error) ensureRefused(error, 'list');
-    return (data ?? []).some((object) => object.name === name);
+    ensure(!error, `list: ${error?.status || 'no answer'}`);
+    return data.some((object) => object.name === name);
   };
 
   // A visitor may have given the job to the other technician since the last reset.
@@ -561,28 +640,33 @@ async function storageChecks({ check }, context) {
       }
       const bucket = client.storage.from(BUCKET);
       ensure(!(await listed(client)), 'it is listed');
-      ensureRefused((await bucket.createSignedUrl(path, 60)).error, 'sign');
-      ensureRefused((await bucket.download(path)).error, 'download');
+      refusalOf('storageRead', await bucket.createSignedUrl(path, 60), 'sign');
+      refusalOf('storageRead', await bucket.download(path), 'download');
       const open = await timedFetch(`${context.url}/storage/v1/object/public/${BUCKET}/${path}`);
       ensure(open.status !== 200, 'the bucket is public');
+      const { code } = await open.json().catch(() => ({}));
+      refusalOf('publicUrl', { error: { status: open.status, code } }, 'public address');
       return 'not listed, signed or downloaded';
     });
   }
 
   for (const account of ['fixwell.dispatcher', 'harbourline.manager']) {
     await check(`storage: upload without a row and copy refused to ${account}`, async () => {
+      // A copy of a file that is not there is refused to everyone.
+      const office = await context.session('fixwell.dispatcher');
+      ensure(await listed(office.client), 'no sample file to copy');
       const { client } = await context.session(account);
       const bucket = client.storage.from(BUCKET);
       const own = COMPANY_IDS[account.split('.')[0]];
       const target = () => `${own}/${sample.jobId}/${randomUUID()}.png`;
-      for (const [what, attempt] of [
-        ['upload', (to) => bucket.upload(to, PNG, { contentType: 'image/png' })],
-        ['copy', (to) => bucket.copy(path, to)],
+      for (const [what, kind, attempt] of [
+        ['upload', 'storageWrite', (to) => bucket.upload(to, PNG, { contentType: 'image/png' })],
+        ['copy', 'storageCopy', (to) => bucket.copy(path, to)],
       ]) {
         const to = target();
         const { error } = await attempt(to);
         if (!error) await bucket.remove([to]);
-        ensureRefused(error, what);
+        refusalOf(kind, { error }, what);
       }
       return 'both refused';
     });
@@ -643,6 +727,20 @@ async function webhookChecks({ check }, context, secret) {
       return 'seen by fixwell.manager only';
     }),
   );
+  await check('webhook: its event is hidden from Harbourline', () =>
+    signed(async () => {
+      ensure(inquiryId, 'no delivered event');
+      const { id } = JSON.parse(delivery.body);
+      const seenBy = async (account) => {
+        const { client } = await context.session(account);
+        const query = client.from('inbound_events').select('id').eq('id', id);
+        return (await rowsOf(query, 'inbound_events')).length;
+      };
+      ensure((await seenBy('fixwell.manager')) === 1, 'the fixwell.manager does not see it');
+      ensure((await seenBy('harbourline.manager')) === 0, 'the harbourline.manager sees it');
+      return 'seen by fixwell.manager only';
+    }),
+  );
 }
 
 async function runLogChecks({ check }, context) {
@@ -688,7 +786,7 @@ async function appChecks({ check }, appUrl) {
   await check('app: /jobs asks for a sign-in', async () => {
     const response = await get('/jobs');
     const location = response.headers.get('location') ?? '';
-    ensure(response.status >= 300 && response.status < 400, `status ${response.status}`);
+    ensure([302, 303, 307].includes(response.status), `status ${response.status}`);
     ensure(new URL(location, appUrl).pathname === '/login', 'not sent to /login');
     return `${response.status} to /login`;
   });
@@ -699,6 +797,7 @@ async function appChecks({ check }, appUrl) {
     const allowed = response.headers.get('access-control-allow-origin');
     ensure(allowed === HUB_ORIGIN, 'no CORS header for the hub');
     const other = await get(path, { origin: 'https://other.example.com' });
+    ensure(other.status === 200, `status ${other.status} for another origin`);
     ensure(!other.headers.has('access-control-allow-origin'), 'CORS header for another origin');
     const body = await response.json();
     const schema = JSON.parse(
@@ -709,6 +808,17 @@ async function appChecks({ check }, appUrl) {
     ensure(body.runs.length > 0, 'no runs');
     return `${body.runs.length} runs, CORS for the hub only`;
   });
+}
+
+/**
+ * The environment, with the flags of the command line put into it.
+ *
+ * @param {string[]} argv
+ * @param {Record<string, string | undefined>} env
+ */
+export function readEnv(argv, env) {
+  const { values } = parseArgs({ args: argv, options: { 'account-changes': { type: 'boolean' } } });
+  return values['account-changes'] ? { ...env, VERIFY_ACCOUNT_CHANGES: '1' } : env;
 }
 
 /**
@@ -725,7 +835,7 @@ export async function run(env, print = (line) => console.log(line)) {
   const report = createReport(print, [env.SUPABASE_PUBLISHABLE_KEY, env.INBOUND_HMAC_SECRET]);
   const context = createContext(env);
   try {
-    await authChecks(report, context);
+    await authChecks(report, context, env.VERIFY_ACCOUNT_CHANGES === '1');
     await dataApiChecks(report, context);
     await isolationChecks(report, context);
     await realtimeChecks(report, context);
@@ -745,7 +855,7 @@ export async function run(env, print = (line) => console.log(line)) {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   // Not left to end by itself: a socket of Realtime can keep the process alive.
   process.exit(
-    await run(process.env).catch((error) => {
+    await (async () => run(readEnv(process.argv.slice(2), process.env)))().catch((error) => {
       console.error(`verification stopped: ${kindOf(error)}`);
       return 1;
     }),

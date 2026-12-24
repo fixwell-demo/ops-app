@@ -1,11 +1,16 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { createServer } from 'node:http';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createReport,
   DEMO_ACCOUNTS,
   exitCode,
+  ensureStatus,
   Failed,
   formatLine,
+  joinRefusalOf,
+  readEnv,
+  refusalOf,
   redact,
   run,
   schemaErrors,
@@ -131,4 +136,143 @@ describe('schemaErrors with the runs contract', () => {
   ])('refuses %#', (value, error) => {
     expect(schemaErrors(schema, value)).toContain(error);
   });
+});
+
+describe('refusalOf', () => {
+  type Kind = Parameters<typeof refusalOf>[0];
+  type Answer = Parameters<typeof refusalOf>[1];
+  const answer = (status: number | undefined, code: string, onResult = false) =>
+    onResult ? { status, error: { code } } : { error: { status, code } };
+
+  it.each<[Kind, Answer, string]>([
+    ['dataApi', answer(401, '42501', true), '401 42501'],
+    ['dataApi', answer(403, '42501', true), '403 42501'],
+    ['unexposedSchema', answer(406, 'PGRST106', true), '406 PGRST106'],
+    ['wrongPassword', answer(400, 'invalid_credentials'), '400 invalid_credentials'],
+    ['signUp', answer(422, 'signup_disabled'), '422 signup_disabled'],
+    [
+      'anonymousSignIn',
+      answer(422, 'anonymous_provider_disabled'),
+      '422 anonymous_provider_disabled',
+    ],
+    ['anonymousSignIn', answer(422, 'signup_disabled'), '422 signup_disabled'],
+    ['storageRead', answer(400, 'NoSuchKey'), '400 NoSuchKey'],
+    ['storageWrite', answer(400, 'AccessDenied'), '400 AccessDenied'],
+    ['storageCopy', answer(400, 'NoSuchKey'), '400 NoSuchKey'],
+    ['storageCopy', answer(400, 'AccessDenied'), '400 AccessDenied'],
+    ['publicUrl', answer(400, 'NoSuchBucket'), '400 NoSuchBucket'],
+  ])('%s takes %o', (kind, given, detail) => {
+    expect(refusalOf(kind, given)).toBe(detail);
+  });
+
+  it.each<[Kind, Answer, string]>([
+    ['dataApi', { status: 200, error: null }, 'it went through'],
+    // A renamed table or function.
+    ['dataApi', answer(404, 'PGRST205', true), 'not the refusal expected: 404 PGRST205'],
+    ['dataApi', answer(500, '42501', true), 'not the refusal expected: 500 42501'],
+    // A network error, as each library reports it.
+    ['dataApi', answer(0, '', true), 'not the refusal expected: no answer'],
+    ['signUp', answer(0, ''), 'not the refusal expected: no answer'],
+    ['storageRead', answer(undefined, ''), 'not the refusal expected: no answer'],
+    [
+      'wrongPassword',
+      answer(429, 'over_request_rate_limit'),
+      'not the refusal expected: 429 over_request_rate_limit',
+    ],
+    ['signUp', answer(422, 'weak_password'), 'not the refusal expected: 422 weak_password'],
+    // A renamed route of Storage.
+    ['storageRead', answer(404, 'NoSuchKey'), 'not the refusal expected: 404 NoSuchKey'],
+    ['storageWrite', answer(400, 'NoSuchKey'), 'not the refusal expected: 400 NoSuchKey'],
+    ['publicUrl', answer(404, ''), 'not the refusal expected: 404'],
+  ])('%s fails on %o', (kind, given, detail) => {
+    expect(() => refusalOf(kind, given)).toThrow(new Failed(detail));
+  });
+});
+
+describe('joinRefusalOf', () => {
+  type Kind = Parameters<typeof joinRefusalOf>[0];
+  const join = (status: string, message?: string) => ({
+    status,
+    error: message === undefined ? undefined : new Error(message),
+  });
+
+  it.each<[Kind, string]>([
+    ['private', 'Unauthorized: You do not have permissions to read from this Channel'],
+    ['public', 'PrivateOnly: This project only allows private channels'],
+  ])('takes the refusal of a %s channel', (kind, message) => {
+    expect(joinRefusalOf(kind, join('CHANNEL_ERROR', message))).toBe('refused');
+  });
+
+  it.each<[Kind, ReturnType<typeof join>, string]>([
+    ['private', join('SUBSCRIBED'), 'it joined'],
+    ['private', join('TIMED_OUT'), 'not refused: TIMED_OUT'],
+    // A socket that could not be opened.
+    ['private', join('CHANNEL_ERROR'), 'not refused: CHANNEL_ERROR'],
+    ['private', join('CHANNEL_ERROR', 'websocket error'), 'not refused: CHANNEL_ERROR'],
+    ['public', join('CHANNEL_ERROR', 'Unauthorized: no'), 'not refused: CHANNEL_ERROR'],
+  ])('fails on %s %o', (kind, given, detail) => {
+    expect(() => joinRefusalOf(kind, given)).toThrow(new Failed(detail));
+  });
+});
+
+describe('ensureStatus', () => {
+  it('passes on the status expected', () => {
+    expect(() => ensureStatus('broadcast', 202, 202)).not.toThrow();
+  });
+
+  it.each([
+    [200, 'broadcast: 200, not 202'],
+    [404, 'broadcast: 404, not 202'],
+    [500, 'broadcast: 500, not 202'],
+    [0, 'broadcast: no answer, not 202'],
+  ])('fails on %i', (status, detail) => {
+    expect(() => ensureStatus('broadcast', status, 202)).toThrow(new Failed(detail));
+  });
+});
+
+describe('readEnv', () => {
+  it.each([
+    [[], {}, undefined],
+    [['--account-changes'], {}, '1'],
+    [[], { VERIFY_ACCOUNT_CHANGES: '1' }, '1'],
+  ])('reads %o with %o', (argv, env, expected) => {
+    expect(readEnv(argv, env).VERIFY_ACCOUNT_CHANGES).toBe(expected);
+  });
+
+  it('refuses a flag it does not know', () => {
+    expect(() => readEnv(['--account-change'], {})).toThrow();
+  });
+});
+
+describe('a deployment where every endpoint answers 404', () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(404, { 'Content-Type': 'application/json' });
+    response.end('{}');
+  });
+  let url = '';
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (typeof address === 'object' && address) url = `http://127.0.0.1:${address.port}`;
+  });
+  afterAll(() => {
+    server.close();
+  });
+
+  it('passes no check, and leaves the account changes out unless asked', async () => {
+    const lines: string[] = [];
+
+    const code = await run(
+      { SUPABASE_URL: url, SUPABASE_PUBLISHABLE_KEY: KEY, APP_URL: url },
+      (line: string) => lines.push(line),
+    );
+
+    expect(code).toBe(1);
+    expect(lines.filter((line) => line.startsWith('ok '))).toEqual([]);
+    const changes = lines.filter((line) => line.includes('cannot be changed'));
+    expect(changes).toHaveLength(3);
+    for (const line of changes) {
+      expect(line).toMatch(/^skip .*signs out other sessions of a shared demo login/);
+    }
+  }, 30_000);
 });

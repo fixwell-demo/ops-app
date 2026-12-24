@@ -24,11 +24,17 @@ Stripe is not connected yet: there is nothing to set up for it here.
 | Secret key named `default` (`sb_secret_...`) | Project Settings > API Keys. The function uses it; Supabase gives it to the function | yes |
 | Secret key for the server | Project Settings > API Keys: create a second secret key, named `server` | yes |
 | Database password | chosen in step 1; reset under Database > Settings | yes |
-| Access token (`sbp_...`) | <https://supabase.com/dashboard/account/tokens>: generate a token | yes |
+| Access token (`sbp_...`) | <https://supabase.com/dashboard/account/tokens>: generate a token, scoped if offered (see below) | yes |
 
 The legacy `anon` and `service_role` keys are not used.
 
+If the dashboard offers a scoped access token, take one limited to this project: a classic
+personal token reaches every project of the account.
+
 ## 3. Give the values to GitHub (laptop)
+
+The secrets belong to the environment `production`, which is limited to the `main` branch: a
+workflow on another branch gets none of them.
 
 Each command asks for the value. Do not put a value on the command line: it would stay in the
 shell history.
@@ -75,10 +81,14 @@ gh workflow run supabase-rollout.yml -f dry_run=false -f seed=true
 gh run watch
 ```
 
-It applies the migrations, checks the Realtime policies and the bucket, pushes the settings,
+It pushes the settings, applies the migrations, checks the Realtime policies and the bucket,
 sets the function's secrets, deploys the function, uploads the sample files and runs
 `scripts/verify-deployment.mjs`. The app is not connected yet, so it warns that the app checks
-are left out.
+are left out. The settings go first so that the demo accounts, whose password is published,
+never exist while self-signup is as a new project has it.
+
+With `seed=true` the verification also tries to change a demo account (see "The checks that
+change a demo account" below).
 
 `seed=true` is for a database without the demo data. If the run failed **after** "Apply the
 migrations", the data is there: run it again with `seed=false`. If the sample files are still
@@ -108,6 +118,10 @@ missing then, step 7 uploads them.
    gh run rerun --job <the number printed>
    ```
 
+   A re-run reuses the earlier result of `migrate`. If `SUPABASE_ROLLOUT_ENABLED` was switched
+   on after that run, a re-run of `deploy` alone may be skipped: push a commit instead, or unset
+   the variable for the re-run.
+
 ## 7. Reset once, then verify
 
 1. **Server**: run the nightly reset now, or wait for 03:00 UTC:
@@ -129,8 +143,22 @@ missing then, step 7 uploads them.
    APP_URL=https://app.fixwelldemo.com npm run verify:deployment
    ```
 
-   Every line says `ok` and the exit code is 0. Without `INBOUND_HMAC_SECRET` the signed
-   webhook checks are skipped.
+   No line says `FAIL` and the exit code is 0. Without `INBOUND_HMAC_SECRET` the signed
+   webhook checks are skipped, and the account-change checks are skipped unless asked for.
+
+### The checks that change a demo account
+
+Three checks send the Auth API a new password, email and metadata for a demo technician, and
+expect the database to leave the account as it was. The auth service ends every other session
+of an account whose password it is sent, so they **sign out everyone using that demo login**.
+They run only when asked: `npm run verify:deployment -- --account-changes`, or
+`VERIFY_ACCOUNT_CHANGES=1`. The rollout workflow asks on a run with `seed=true` (a fresh
+project nobody is using yet); CI does not.
+
+Each passes only if the service accepts the request (200) and nothing changes. The email check
+needs the service to send its confirmation message: where it cannot send one (the local stack
+started by `npm run stack:start`, or a project without a mail provider for that address), it
+answers with an error and the check fails, because the protection was not exercised.
 
 ## 8. Keep it in step (laptop)
 

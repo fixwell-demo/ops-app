@@ -96,6 +96,16 @@ jobs:
 
       # Every command that changes the hosted project needs --yes: without a terminal the CLI
       # changes nothing otherwise.
+      # Before the migrations: they and the seed make the demo accounts, whose password is
+      # published, and those must never exist while self-signup is as the platform sets it.
+      # The settings need nothing from the database.
+      - name: Push the settings of API, Auth and Storage
+        if: ${{ !inputs.dry_run }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: npx supabase config push --workdir deploy/hosted --remote="$SUPABASE_PROJECT_REF" --yes
+
       - name: Apply the migrations
         if: ${{ !inputs.dry_run }}
         env:
@@ -113,13 +123,6 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: npx supabase db query --remote --read-only --file deploy/hosted/database-check.sql
-
-      - name: Push the settings of API, Auth and Storage
-        if: ${{ !inputs.dry_run }}
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
-        run: npx supabase config push --workdir deploy/hosted --remote="$SUPABASE_PROJECT_REF" --yes
 
       - name: Set the secrets of the function
         if: ${{ !inputs.dry_run }}
@@ -161,6 +164,8 @@ jobs:
           SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
           INBOUND_HMAC_SECRET: ${{ secrets.INBOUND_HMAC_SECRET }}
           APP_URL: https://app.fixwelldemo.com
+          # Attempts to change a demo account sign out its users. A fresh project has none.
+          VERIFY_ACCOUNT_CHANGES: ${{ inputs.seed && '1' || '0' }}
         run: |
           # A new function and new settings take a moment to be served.
           deadline=$((SECONDS + 90))
