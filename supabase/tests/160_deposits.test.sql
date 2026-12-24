@@ -1,8 +1,9 @@
 -- Deposits: who reads them, how the office requests, attaches, expires and releases one, what a
 -- verified Stripe event does to it in every status, the deposit.paid event it emits, what can
--- never change afterwards, and the job that a paid deposit keeps.
+-- never change afterwards, the job that a deposit keeps, and how the server claims and finishes
+-- the outbound events.
 begin;
-select plan(576);
+select plan(712);
 select tests.create_fixture();
 
 -- Only this test's runs, so that each one can be told. All of it is rolled back.
@@ -195,9 +196,15 @@ from (values
   ('deposits', 'deposits_company_id_job_id_idx'),
   ('deposits', 'deposits_company_id_subcontractor_id_idx'),
   ('deposits', 'deposits_company_id_created_at_idx'),
+  ('stripe_events', 'stripe_events_object_id_idx'),
   ('outbound_events', 'outbound_events_company_id_created_at_idx'),
   ('outbound_events', 'outbound_events_pending_idx')
 ) v(t, i);
+
+select col_type_is('public'::name, 'stripe_events'::name, 'object_id'::name, 'text',
+  'a Stripe event keeps the id of its object');
+select col_type_is('public'::name, 'deposits'::name, 'returned_at'::name,
+  'timestamp with time zone', 'a deposit keeps when its payout was returned');
 
 -- The table refuses what the functions would never write.
 create temp table bad (what text, statement text, code text);
@@ -248,7 +255,9 @@ insert into fn values
   ('public.expire_deposit(uuid)', 'boolean', 'authenticated'),
   ('public.release_deposit(uuid,text)', 'boolean', 'authenticated'),
   ('public.apply_stripe_event(text,text,text,jsonb)', 'text', 'service_role'),
-  ('public.set_subcontractor_account(uuid,text)', 'boolean', 'service_role');
+  ('public.set_subcontractor_account(uuid,text)', 'boolean', 'service_role'),
+  ('public.claim_outbound_events(integer)', 'outbound_events', 'service_role'),
+  ('public.finish_outbound_event(uuid,boolean,text)', 'boolean', 'service_role');
 
 select is(
   (select p.prorettype::regtype::text from pg_proc p where p.oid = to_regprocedure(signature)),
@@ -571,7 +580,7 @@ from unnest(array['paid', 'released', 'paid_out', 'expired', 'failed']) s;
 -- expire_deposit
 -- ---------------------------------------------------------------------------------------------
 
-create temp table expiring as select pg_temp.make('pending') as n;
+create temp table expiring as select pg_temp.make('pending', 'a', false) as n;
 select is(pg_temp.call(w, pg_temp.expire((select n from expiring))), 'false',
   tests.who(w) || ' cannot expire a deposit')
 from tests.signed_in() w
@@ -581,15 +590,28 @@ select is(pg_temp.call('anon', pg_temp.expire((select n from expiring))),
   'an anonymous visitor cannot execute expire_deposit');
 select is(pg_temp.status((select n from expiring)), 'pending', 'it is still pending');
 select is(pg_temp.call('a_manager', pg_temp.expire((select n from expiring))), 'true',
-  'a manager expires a pending deposit');
+  'a manager expires a pending deposit without a session');
 select is(pg_temp.status((select n from expiring)), 'expired', 'which is then expired');
 select is(pg_temp.call('a_manager', pg_temp.expire((select n from expiring))), 'false',
   'once');
-select is(pg_temp.call('a_admin', pg_temp.expire(pg_temp.make('pending'))), 'true',
+select is(pg_temp.call('a_admin', pg_temp.expire(pg_temp.make('pending', 'a', false))), 'true',
   'an admin expires one too');
-select is(pg_temp.call('a_manager', pg_temp.expire(pg_temp.make(s))), 'false',
+select is(pg_temp.call('a_manager', pg_temp.expire(pg_temp.make(s, 'a', false))), 'false',
   'a deposit that is ' || s || ' cannot be expired')
 from unnest(array['paid', 'released', 'paid_out', 'failed']) s;
+
+-- With a session the customer can still pay, so only Stripe's own expiry ends the deposit.
+create temp table payable as select pg_temp.make('pending', 'a', false) as n;
+select is(pg_temp.call('a_manager',
+    pg_temp.attach((select n from payable), 'cs_test_payable')), 'true',
+  'a session is attached to another one');
+select is(pg_temp.call(w, pg_temp.expire((select n from payable))), 'false',
+  tests.who(w) || ' cannot expire a deposit that has a session')
+from unnest(array['a_admin', 'a_manager']) w;
+select is(pg_temp.status((select n from payable)), 'pending', 'which stays pending');
+select is(pg_temp.apply('evt_fixture_payable', 'checkout.session.expired', null,
+    '{"id": "cs_test_payable"}'), 'applied', 'until Stripe reports the session expired');
+select is(pg_temp.status((select n from payable)), 'expired', 'and then it is');
 
 -- ---------------------------------------------------------------------------------------------
 -- release_deposit
@@ -659,20 +681,20 @@ select is(pg_temp.call(w, format(
   tests.who(w) || ' cannot execute apply_stripe_event')
 from (select 'anon' union all select tests.signed_in()) who(w);
 
--- The one status each event moves a deposit from, and where to. Null: it moves none.
-create temp table event_kind (
-  event text primary key, type text, from_status text, to_status text, outcome text);
+-- Which statuses each event moves a deposit from, and where to.
+create temp table event_kind (event text primary key, type text, moves jsonb, outcome text);
 insert into event_kind values
-  ('completed and paid', 'checkout.session.completed', 'pending', 'paid', 'out_of_order'),
-  ('completed, not yet paid', 'checkout.session.completed', null, null, 'ignored'),
-  ('async_payment_succeeded', 'checkout.session.async_payment_succeeded', 'pending', 'paid',
+  ('completed and paid', 'checkout.session.completed', '{"pending": "paid"}', 'out_of_order'),
+  ('completed, not yet paid', 'checkout.session.completed', '{}', 'ignored'),
+  ('async_payment_succeeded', 'checkout.session.async_payment_succeeded',
+   '{"pending": "paid"}', 'out_of_order'),
+  ('async_payment_failed', 'checkout.session.async_payment_failed', '{"pending": "failed"}',
    'out_of_order'),
-  ('async_payment_failed', 'checkout.session.async_payment_failed', 'pending', 'failed',
+  ('expired', 'checkout.session.expired', '{"pending": "expired"}', 'out_of_order'),
+  ('payout.paid', 'payout.paid', '{"released": "paid_out"}', 'out_of_order'),
+  ('payout.failed', 'payout.failed', '{"released": "paid", "paid_out": "paid"}',
    'out_of_order'),
-  ('expired', 'checkout.session.expired', 'pending', 'expired', 'out_of_order'),
-  ('payout.paid', 'payout.paid', 'released', 'paid_out', 'out_of_order'),
-  ('payout.failed', 'payout.failed', 'released', 'paid', 'out_of_order'),
-  ('unknown type', 'charge.refunded', null, null, 'ignored');
+  ('unknown type', 'charge.refunded', '{}', 'ignored');
 
 -- '<outcome>, <status afterwards>', with a mark when a refused event changed anything else.
 create function pg_temp.moved(p_status text, p_event text) returns text language plpgsql as $$
@@ -698,8 +720,8 @@ end $$;
 select is(
   pg_temp.moved(s::text, k.event),
   format('%s, %s',
-    case when s::text = k.from_status then 'applied' else k.outcome end,
-    case when s::text = k.from_status then k.to_status else s::text end),
+    case when k.moves ? s::text then 'applied' else k.outcome end,
+    coalesce(k.moves ->> s::text, s::text)),
   k.event || ' on a deposit that is ' || s)
 from unnest(enum_range(null::public.deposit_status)) s, event_kind k;
 
@@ -710,7 +732,7 @@ select is(
   (select count(*)::int from public.stripe_events), 48, 'every event is recorded');
 select results_eq(
   'select outcome, count(*)::int from public.stripe_events group by 1 order by 1',
-  $$ values ('applied', 6), ('ignored', 12), ('out_of_order', 30) $$,
+  $$ values ('applied', 7), ('ignored', 12), ('out_of_order', 29) $$,
   'with its outcome');
 
 -- ---------------------------------------------------------------------------------------------
@@ -734,9 +756,11 @@ select results_eq(
   $$ select 'paid', true, 'pi_fixture' || n from flow $$,
   'the deposit is paid, with the time and the payment intent of the event');
 select results_eq(
-  $$ select id, type, account, outcome, received_at = now() from public.stripe_events $$,
-  $$ values ('evt_fixture_paid', 'checkout.session.completed', null::text, 'applied', true) $$,
-  'the event is recorded');
+  $$ select id, type, account, object_id, outcome, received_at = now()
+     from public.stripe_events $$,
+  $$ select 'evt_fixture_paid', 'checkout.session.completed', null::text, 'cs_test_fixture' || n,
+       'applied', true from flow $$,
+  'the event is recorded, with the id of its object');
 
 -- The outbound event
 select results_eq(
@@ -867,6 +891,15 @@ from (values
 ) v(what, type, object);
 select is(pg_temp.written(), (select w from before_unknown), 'none of those changed anything');
 
+select is(pg_temp.apply('evt_fixture_object', 'charge.refunded', null, '{"id": "ch_fixture"}'),
+  'ignored', 'an event of an unknown type');
+select is((select object_id from public.stripe_events where id = 'evt_fixture_object'),
+  'ch_fixture', 'keeps the id of its object too');
+select is(pg_temp.apply('evt_fixture_noid', 'charge.refunded', null, '{}'), 'ignored',
+  'and one whose object has no id');
+select is((select object_id from public.stripe_events where id = 'evt_fixture_noid'), null,
+  'keeps none');
+
 -- What is refused outright
 create temp table before_refused as select tests.snapshot('public.stripe_events') as events;
 select is(pg_temp.apply(v.id, 'payout.paid', null, '{}'), '22023 invalid event id',
@@ -884,6 +917,9 @@ select matches(pg_temp.apply('evt_fixture_none', null, null, '{}'), '^23502 ',
   'an event without a type is refused');
 select matches(pg_temp.apply('evt_fixture_acct', 'payout.paid', repeat('a', 256), '{}'),
   '^23514 ', 'an account over 255 characters is refused');
+select matches(pg_temp.apply('evt_fixture_obj', 'payout.paid', null,
+    jsonb_build_object('id', repeat('o', 256))),
+  '^23514 ', 'an object id over 255 characters is refused');
 select is(tests.snapshot('public.stripe_events'), (select events from before_refused),
   'nothing refused is recorded, so it can be delivered again');
 
@@ -896,6 +932,8 @@ select results_eq(
      from public.deposits where id = pg_temp.dep((select n from retry)) $$,
   $$ values ('paid', null::text, null::timestamptz, null::uuid) $$,
   'the deposit is held again, with the release cleared');
+select is(pg_temp.row_of((select n from retry)) -> 'returned_at', 'null'::jsonb,
+  'a payout that failed before it was paid is not a return');
 select is(pg_temp.apply(pg_temp.new_event(), 'payout.paid', 'acct_fixtureA',
     pg_temp.payout((select n from retry))), 'ignored',
   'a late event of the failed payout finds nothing');
@@ -918,6 +956,172 @@ select is(
      select payload #>> '{data,deposit_id}' from public.outbound_events
      group by 1 having count(*) > 1) twice), 0,
   'no deposit has two outbound events');
+
+-- ---------------------------------------------------------------------------------------------
+-- A payout event that arrives before the release has stored the payout id
+-- ---------------------------------------------------------------------------------------------
+
+delete from public.demo_runs;
+
+-- Status, payout id, who released it, and whether it was released and paid out just now.
+create function pg_temp.payout_state(n bigint) returns text language sql as $$
+  select concat_ws(' ', d.status, coalesce(d.stripe_payout_id, '-'),
+    case
+      when d.released_by = tests.uid('a_manager') then 'by-manager'
+      else coalesce(d.released_by::text, '-')
+    end,
+    case when d.released_at = now() then 'released' else coalesce(d.released_at::text, '-') end,
+    case when d.paid_out_at = now() then 'paid-out' else coalesce(d.paid_out_at::text, '-') end)
+  from public.deposits d where d.id = pg_temp.dep(n)
+$$;
+
+-- A payout event of subcontractor A1 (or of another account) under a new event id.
+create function pg_temp.payout_event(
+  type text,
+  payout text,
+  account text default 'acct_fixtureA'
+) returns text language sql as $$
+  select pg_temp.apply(pg_temp.new_event(), type, account,
+    jsonb_build_object('id', payout, 'amount', 13500, 'currency', 'eur'))
+$$;
+
+create temp table early as select pg_temp.make('paid', 'a', false) as n;
+select is(pg_temp.payout_event('payout.paid', 'po_fixtureEarly'), 'ignored',
+  'a payout is reported paid before its id is stored: no deposit has it yet');
+select results_eq(
+  $$ select outcome, account from public.stripe_events where object_id = 'po_fixtureEarly' $$,
+  $$ values ('ignored', 'acct_fixtureA') $$, 'the event is kept with the payout id');
+select is(pg_temp.payout_state((select n from early)), 'paid - - - -',
+  'the deposit is still held');
+select is_empty(
+  $$ select 1 from public.demo_runs where skill = 'stripe-connect-payouts' $$,
+  'and there is no run');
+select is(pg_temp.call('a_manager', pg_temp.release((select n from early), 'po_fixtureEarly')),
+  'true', 'the release then stores the id');
+select is(pg_temp.payout_state((select n from early)),
+  'paid_out po_fixtureEarly by-manager released paid-out',
+  'and the deposit goes straight to paid out');
+select results_eq(
+  $$ select skill, input, output, result from public.demo_runs
+     where skill = 'stripe-connect-payouts' $$,
+  $$ values ('stripe-connect-payouts', 'payout.paid, 135.00 EUR',
+    'payout sent to the subcontractor', 'ok') $$,
+  'with the run of the payout');
+select is(pg_temp.payout_event('payout.paid', 'po_fixtureEarly'), 'out_of_order',
+  'a later event for that payout changes nothing');
+
+delete from public.demo_runs;
+create temp table failed_first as select pg_temp.make('paid', 'a', false) as n;
+select is(pg_temp.payout_event('payout.failed', 'po_fixtureDead'), 'ignored',
+  'a payout is reported failed before its id is stored');
+select is(pg_temp.call('a_manager',
+    pg_temp.release((select n from failed_first), 'po_fixtureDead')), 'false',
+  'the release of that payout gives false');
+select is(pg_temp.payout_state((select n from failed_first)), 'paid - - - -',
+  'the deposit stays held, without the payout');
+select is_empty(
+  $$ select 1 from public.demo_runs where skill = 'stripe-connect-payouts' $$,
+  'and there is no run');
+select is(pg_temp.call('a_manager',
+    pg_temp.release((select n from failed_first), 'po_fixtureSecond')), 'true',
+  'it can be released with another payout');
+select is(pg_temp.payout_state((select n from failed_first)),
+  'released po_fixtureSecond by-manager released -', 'which is released as usual');
+select is(pg_temp.payout_event('payout.paid', 'po_fixtureSecond'), 'applied',
+  'and paid out by its event');
+
+-- Both events were early: the failure is the later news, whatever order they came in.
+select is(pg_temp.payout_event(v.first, v.payout), 'ignored', v.what || ': the first event')
+from (values ('payout.paid', 'po_fixtureBoth1', 'paid then failed'),
+  ('payout.failed', 'po_fixtureBoth2', 'failed then paid')) v(first, payout, what);
+select is(pg_temp.payout_event(v.second, v.payout), 'ignored', v.what || ': the second event')
+from (values ('payout.failed', 'po_fixtureBoth1', 'paid then failed'),
+  ('payout.paid', 'po_fixtureBoth2', 'failed then paid')) v(second, payout, what);
+create temp table both_early as
+select v.what, v.payout, pg_temp.make('paid', 'a', false) as n
+from (values ('paid then failed', 'po_fixtureBoth1'), ('failed then paid', 'po_fixtureBoth2'))
+  v(what, payout);
+select is(pg_temp.call('a_manager', pg_temp.release(n, payout)), 'false',
+  what || ': the release gives false') from both_early order by n;
+select is(pg_temp.payout_state(n), 'paid - - - -', what || ': the deposit stays held')
+from both_early order by n;
+
+-- What does not count: another account, and another type of event.
+select is(pg_temp.payout_event('payout.paid', 'po_fixtureOthers', 'acct_fixtureB'), 'ignored',
+  'another account reports a payout under an id not yet stored');
+select is(pg_temp.payout_event(t, 'po_fixtureUnrelated'), 'ignored', 'an event ' || t)
+from unnest(array['payout.created', 'payout.updated']) t;
+create temp table unmoved as
+select v.what, v.payout, pg_temp.make('paid', 'a', false) as n
+from (values ('an event of another account', 'po_fixtureOthers'),
+  ('an event of another type', 'po_fixtureUnrelated')) v(what, payout);
+select is(pg_temp.call('a_manager', pg_temp.release(n, payout)), 'true',
+  what || ' does not stop the release') from unmoved order by n;
+select is(pg_temp.payout_state(n), format('released %s by-manager released -', payout),
+  what || ' does not pay the deposit out') from unmoved order by n;
+
+-- The early event does not get round the rules of a release.
+create temp table not_done as select pg_temp.make('paid', 'a', false) as n;
+select pg_temp.set_job((select n from not_done), 'in_progress');
+select is(pg_temp.payout_event('payout.paid', 'po_fixtureWaiting'), 'ignored',
+  'an early event for a job that is not done');
+select is(pg_temp.call('a_manager',
+    pg_temp.release((select n from not_done), 'po_fixtureWaiting')), '23514 job is not done',
+  'the release is still refused');
+select is(pg_temp.payout_state((select n from not_done)), 'paid - - - -', 'and nothing moved');
+
+-- ---------------------------------------------------------------------------------------------
+-- A payout that the bank returns after it was reported paid
+-- ---------------------------------------------------------------------------------------------
+
+delete from public.deposits;
+create temp table returned as select pg_temp.make('paid', 'a', false) as n;
+select is(pg_temp.call('a_manager', pg_temp.release((select n from returned), 'po_fixtureBack')),
+  'true', 'a deposit is released');
+select is(pg_temp.payout_event('payout.paid', 'po_fixtureBack'), 'applied', 'and paid out');
+select is(pg_temp.payout_event('payout.failed', 'po_fixtureBack', 'acct_fixtureB'), 'mismatch',
+  'a return reported by another account is a mismatch');
+select is(pg_temp.status((select n from returned)), 'paid_out', 'and changes nothing');
+delete from public.demo_runs;
+select is(pg_temp.payout_event('payout.failed', 'po_fixtureBack'), 'applied',
+  'the bank returns the payout');
+select is(pg_temp.payout_state((select n from returned)), 'paid - - - -',
+  'the deposit is held again, with release and payout cleared');
+select results_eq(
+  $$ select paid_at is null, returned_at = now() from public.deposits
+     where id = pg_temp.dep((select n from returned)) $$,
+  $$ values (true, true) $$, 'and the time of the return is kept');
+select results_eq(
+  $$ select input, output, result from public.demo_runs
+     where skill = 'stripe-connect-payouts' $$,
+  $$ values ('payout.failed, 135.00 EUR', 'payout returned; deposit held again', 'ok') $$,
+  'the return is one run');
+select is(pg_temp.call('a_manager', pg_temp.request(
+    (select job_id from public.deposits where id = pg_temp.dep((select n from returned))))),
+  '23505 job already has an active deposit',
+  'its job takes no new deposit while the money is held');
+select is(pg_temp.call('a_manager', pg_temp.release((select n from returned), 'po_fixtureBack')),
+  'false', 'the returned payout cannot release it again');
+select is(pg_temp.call('a_manager',
+    pg_temp.release((select n from returned), 'po_fixtureRetry')), 'true',
+  'a new payout can');
+select is(pg_temp.payout_event('payout.paid', 'po_fixtureRetry'), 'applied', 'and pays it out');
+select matches(pg_temp.call('a_manager', pg_temp.request(
+    (select job_id from public.deposits where id = pg_temp.dep((select n from returned))))),
+  '^[0-9a-f-]{36}$', 'once paid out, the job takes a new deposit');
+
+-- The job may have taken another deposit before the bank returned the first one.
+select is(pg_temp.payout_event('payout.failed', 'po_fixtureRetry'), 'applied',
+  'a return applies although the job has a newer active deposit');
+select results_eq(
+  $$ select status::text from public.deposits
+     where job_id = (select job_id from public.deposits
+                     where id = pg_temp.dep((select n from returned)))
+     order by 1 $$,
+  $$ values ('paid'), ('pending') $$, 'the returned one is held next to the new one');
+select is(pg_temp.call('a_manager',
+    pg_temp.release((select n from returned), 'po_fixtureThird')), 'true',
+  'and can still be released');
 
 -- ---------------------------------------------------------------------------------------------
 -- The run log: stripe-connect-payouts
@@ -955,6 +1159,9 @@ select is(pg_temp.call('a_manager',
 select is(pg_temp.apply('evt_fixture_story9', 'payout.paid', 'acct_fixtureA',
     pg_temp.payout((select first from logged), '{"id": "po_fixtureStory"}')), 'applied',
   'and the payout arrives');
+select is(pg_temp.apply('evt_fixture_story10', 'payout.failed', 'acct_fixtureA',
+    pg_temp.payout((select first from logged), '{"id": "po_fixtureStory"}')), 'applied',
+  'and is returned');
 
 select results_eq(
   $$ select input, output, result from public.demo_runs
@@ -968,7 +1175,8 @@ select results_eq(
     ('checkout.session.async_payment_failed, 150.00 EUR', 'payment failed; deposit closed',
      'ok'),
     ('payout.failed, 135.00 EUR', 'payout failed; deposit held again', 'ok'),
-    ('payout.paid, 135.00 EUR', 'payout sent to the subcontractor', 'ok') $$,
+    ('payout.paid, 135.00 EUR', 'payout sent to the subcontractor', 'ok'),
+    ('payout.failed, 135.00 EUR', 'payout returned; deposit held again', 'ok') $$,
   'applied, refused and late events are one run each, with type and amount only');
 select is_empty(
   $$ select 1 from public.demo_runs
@@ -1008,8 +1216,150 @@ select is(
   now(), 'and updated_at is maintained');
 
 -- ---------------------------------------------------------------------------------------------
--- A job with a paid deposit stays
+-- Delivery of the outbound events
 -- ---------------------------------------------------------------------------------------------
+
+delete from public.outbound_events;
+
+create function pg_temp.outbound(n int) returns uuid language sql as $$
+  select ('eeeeeeee-8888-4000-8000-' || lpad(n::text, 12, '0'))::uuid
+$$;
+
+-- Events 1 to 60 wait, 1 the oldest. Older still: one delivered, one failed, one used up.
+insert into public.outbound_events (id, company_id, type, payload, created_at)
+select pg_temp.outbound(n), tests.company('a'), 'deposit.paid', '{}',
+  now() - (100 - n) * interval '1 minute'
+from generate_series(1, 60) n;
+insert into public.outbound_events
+  (id, company_id, type, payload, status, attempts, created_at)
+select pg_temp.outbound(v.n), tests.company('a'), 'deposit.paid', '{}', v.status, v.attempts,
+  now() - interval '1 day'
+from (values (901, 'delivered', 1), (902, 'failed', 5), (903, 'pending', 5))
+  v(n, status, attempts);
+
+-- The numbers of the events a claim returns to the server, in its order.
+create function pg_temp.claimed(args text default '') returns text language plpgsql as $$
+declare
+  result text;
+begin
+  set local role service_role;
+  execute format(
+    'select coalesce(string_agg(right(id::text, 3)::int::text, '',''), '''')
+     from public.claim_outbound_events(%s)', args) into result;
+  reset role;
+  return result;
+end $$;
+
+create function pg_temp.numbers(first int, last int) returns text language sql as $$
+  select string_agg(n::text, ',' order by n) from generate_series(first, last) n
+$$;
+
+create function pg_temp.server_value(statement text) returns text language plpgsql as $$
+declare
+  result text;
+begin
+  set local role service_role;
+  begin
+    execute statement into result;
+  exception when others then
+    result := sqlstate;
+  end;
+  reset role;
+  return result;
+end $$;
+
+create function pg_temp.finish(n int, delivered boolean, error text default null)
+returns text language sql as $$
+  select pg_temp.server_value(format('select public.finish_outbound_event(%L, %L, %L)',
+    pg_temp.outbound(n), delivered, error))
+$$;
+
+create function pg_temp.event_state(n int) returns text language sql as $$
+  select concat_ws(' ', status, attempts,
+    case when delivered_at = now() then 'now' else coalesce(delivered_at::text, '-') end,
+    coalesce(char_length(last_error)::text, '-'))
+  from public.outbound_events where id = pg_temp.outbound(n)
+$$;
+
+select is(pg_temp.call(w, 'select count(*) from public.claim_outbound_events()'),
+  '42501 permission denied for function claim_outbound_events',
+  tests.who(w) || ' cannot claim an outbound event')
+from (select 'anon' union all select tests.signed_in()) who(w);
+select is(pg_temp.call(w, format('select public.finish_outbound_event(%L, true)',
+    pg_temp.outbound(1))),
+  '42501 permission denied for function finish_outbound_event',
+  tests.who(w) || ' cannot finish an outbound event')
+from (select 'anon' union all select tests.signed_in()) who(w);
+select is(
+  (select coalesce(sum(attempts), 0)::int from public.outbound_events
+   where created_at > now() - interval '2 hours'), 0, 'none of that counted an attempt');
+
+select is(pg_temp.claimed('3'), '1,2,3', 'the server claims the oldest waiting events');
+select is(pg_temp.event_state(n), 'pending 1 - -', 'event ' || n || ' counts an attempt')
+from generate_series(1, 3) n;
+select is(pg_temp.event_state(4), 'pending 0 - -', 'the next one is left as it was');
+select is(pg_temp.claimed(), pg_temp.numbers(1, 10), 'ten by default');
+select is(pg_temp.claimed('null'), pg_temp.numbers(1, 10), 'ten for null');
+select is(pg_temp.claimed(v.asked), '1', 'one when asked for ' || v.asked)
+from (values ('0'), ('-5')) v(asked);
+select is(pg_temp.claimed('1000'), pg_temp.numbers(2, 51),
+  'and fifty at most, without those that have had five attempts');
+select is(pg_temp.event_state(1), 'pending 5 - -', 'event 1 has had its five');
+select results_eq(
+  'select id, attempts from public.outbound_events where created_at = now() - interval ''1 day''
+   order by id',
+  $$ values (pg_temp.outbound(901), 1), (pg_temp.outbound(902), 5),
+       (pg_temp.outbound(903), 5) $$,
+  'a delivered, a failed and a used up event are never claimed');
+
+-- Finishing
+select is(pg_temp.finish(6, true, 'ignored'), 'true', 'a delivery is finished');
+select is(pg_temp.event_state(6), format('delivered %s now -',
+    (select attempts from public.outbound_events where id = pg_temp.outbound(6))),
+  'the event is delivered, with the time and no error');
+select is(pg_temp.finish(6, d), 'false', 'a delivered event is not finished again')
+from unnest(array[true, false]) d;
+select is(pg_temp.finish(51, false, repeat('x', 500)), 'true', 'a failed attempt is finished');
+select is(pg_temp.event_state(51), 'pending 1 - 300',
+  'the event waits, with the error cut at 300 characters');
+select is(pg_temp.finish(51, false), 'true', 'a failed attempt without an error');
+select is(pg_temp.event_state(51), 'pending 1 - -', 'clears the last one');
+select is(pg_temp.finish(902, true), 'false', 'a failed event is not finished');
+select is(pg_temp.finish(999, true), 'false', 'an unknown event gives false');
+
+-- Five failed attempts
+delete from public.outbound_events;
+insert into public.outbound_events (id, company_id, type, payload)
+values (pg_temp.outbound(1), tests.company('a'), 'deposit.paid', '{}');
+create function pg_temp.attempt_and_fail() returns text language plpgsql as $$
+declare
+  claimed text := pg_temp.claimed('1');
+  finished text;
+begin
+  finished := pg_temp.finish(1, false, 'connection refused');
+  return concat_ws(' ', claimed, finished, pg_temp.event_state(1));
+end $$;
+select is(pg_temp.attempt_and_fail(),
+  format('1 true %s %s - 18', case when n < 5 then 'pending' else 'failed' end, n),
+  'failed attempt ' || n)
+from generate_series(1, 5) n;
+select is(pg_temp.claimed(), '', 'a failed event is not claimed again');
+
+-- ---------------------------------------------------------------------------------------------
+-- A job with a deposit stays
+-- ---------------------------------------------------------------------------------------------
+
+create function pg_temp.delete_job(job uuid) returns text language sql as $$
+  select format('delete from public.jobs where id = %L returning id', job)
+$$;
+
+-- So that deleting a job cannot take its requests out of the count of the day.
+delete from public.deposits;
+select is(pg_temp.request_and_expire(20), 20, 'a company uses up its requests on one job');
+select is(pg_temp.call('a_manager', pg_temp.delete_job(tests.job('a_open'))),
+  '23503 job has a deposit', 'and cannot delete that job');
+select is(pg_temp.call('a_manager', pg_temp.request(tests.job('a_tech1'))),
+  'P0003 daily deposit limit reached', 'so the count stays');
 
 delete from public.deposits;
 create temp table kept as
@@ -1018,40 +1368,26 @@ from unnest(enum_range(null::public.deposit_status)) s;
 alter table kept add column job uuid;
 update kept set job = (select job_id from public.deposits where id = pg_temp.dep(kept.n));
 
-create function pg_temp.delete_job(job uuid) returns text language sql as $$
-  select format('delete from public.jobs where id = %L returning id', job)
-$$;
-
-select is(pg_temp.call(w, pg_temp.delete_job(job)), '23503 job has a paid deposit',
+select is(pg_temp.call(w, pg_temp.delete_job(job)), '23503 job has a deposit',
   tests.who(w) || ' cannot delete a job whose deposit is ' || status)
-from kept, unnest(array['a_admin', 'a_manager']) w
-where status in ('paid', 'released', 'paid_out');
+from kept, unnest(array['a_admin', 'a_manager']) w;
 select is(pg_temp.as_server(pg_temp.delete_job(job)), '23503',
   'nor can the service role, with the deposit ' || status)
-from kept where status in ('paid', 'released', 'paid_out');
-select throws_ok(pg_temp.delete_job(job), '23503', 'job has a paid deposit',
+from kept;
+select throws_ok(pg_temp.delete_job(job), '23503', 'job has a deposit',
   'nor the owner, with the deposit ' || status)
-from kept where status in ('paid', 'released', 'paid_out');
+from kept;
 select is(pg_temp.call('a_dispatcher', pg_temp.delete_job(job)), 'null',
   'a dispatcher deletes none, as before')
 from kept where status = 'paid';
-select is(pg_temp.call('a_manager', pg_temp.delete_job(job)), job::text,
-  'a job whose deposit is ' || status || ' is deleted')
-from kept where status in ('pending', 'expired', 'failed');
-select results_eq(
-  'select status::text from public.deposits order by 1',
-  $$ values ('paid'), ('paid_out'), ('released') $$,
-  'and only the unpaid deposits went with their jobs');
+select is((select count(*)::int from public.deposits), 6, 'every deposit is still there');
 
--- A job that had an unpaid deposit and then a paid one stays too.
-insert into public.deposits (company_id, job_id, subcontractor_id, amount_minor, fee_minor,
-  currency, status, requested_by)
-select tests.company('a'), job, pg_temp.sub('a1'), 500, 50, 'eur', 'failed',
-  tests.uid('a_manager')
-from kept where status = 'paid';
-select is(pg_temp.call('a_manager', pg_temp.delete_job(job)), '23503 job has a paid deposit',
-  'one paid deposit among others is enough')
-from kept where status = 'paid';
+insert into public.jobs (id, company_id, title, service_type, address)
+values ('ffffffff-2222-4000-8000-000000000009', tests.company('a'), 'No deposit', 'other',
+  'Somewhere');
+select is(pg_temp.call('a_manager',
+    pg_temp.delete_job('ffffffff-2222-4000-8000-000000000009')),
+  'ffffffff-2222-4000-8000-000000000009', 'a job without a deposit is deleted as before');
 
 select throws_ok(
   format('delete from public.subcontractors where id = %L', pg_temp.sub('a1')),
@@ -1075,20 +1411,6 @@ select is(
 create function pg_temp.set_account(sub text, account text) returns text language sql as $$
   select format('select public.set_subcontractor_account(%L, %L)', pg_temp.sub(sub), account)
 $$;
-
-create function pg_temp.server_value(statement text) returns text language plpgsql as $$
-declare
-  result text;
-begin
-  set local role service_role;
-  begin
-    execute statement into result;
-  exception when others then
-    result := sqlstate;
-  end;
-  reset role;
-  return result;
-end $$;
 
 select is(pg_temp.call(w, pg_temp.set_account('b2', 'acct_taken')),
   '42501 permission denied for function set_subcontractor_account',

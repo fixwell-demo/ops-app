@@ -1,24 +1,28 @@
 -- Deposits for jobs, the subcontractors they are paid to, and the state machine that Stripe's
 -- webhook events drive: pending, paid (the payout is held), released, paid_out, or expired and
--- failed. The office requests, expires and releases a deposit through the functions below, and
--- an event changes one through apply_stripe_event: no API role writes any of these tables.
+-- failed. A payout that the bank returns or that fails puts the deposit back to paid. The office
+-- requests, expires and releases a deposit through the functions below, and an event changes one
+-- through apply_stripe_event: no API role writes any of these tables.
 --
--- A paid deposit also leaves a deposit.paid event in outbound_events, for delivery to the
--- automation project. The demo data gains two subcontractors per company, and reset_demo
+-- A paid deposit also leaves a deposit.paid event in outbound_events, which the server claims
+-- and finishes through two functions, for delivery to the automation project. A job with a
+-- deposit cannot be deleted. The demo data gains two subcontractors per company, and reset_demo
 -- empties stripe_events.
 --
 -- Rollback (migrations are forward only). The deposits, the record of the Stripe events and the
 -- outbound events go with their tables. First run the "create function private.seed_demo" and
 -- "create function public.reset_demo" statements of 20261224145728_demo_reset.sql as
 -- "create or replace function", then:
---   drop trigger jobs_keep_paid_deposit on public.jobs;
+--   drop trigger jobs_keep_deposit on public.jobs;
 --   drop function public.request_deposit(uuid, uuid, integer, text),
 --     public.attach_checkout_session(uuid, text, text), public.expire_deposit(uuid),
 --     public.release_deposit(uuid, text), public.apply_stripe_event(text, text, text, jsonb),
---     public.set_subcontractor_account(uuid, text);
+--     public.set_subcontractor_account(uuid, text), public.claim_outbound_events(integer),
+--     public.finish_outbound_event(uuid, boolean, text);
+--   drop function private.stripe_run_input(text, public.deposits);
 --   drop table public.outbound_events, public.stripe_events, public.deposits,
 --     public.subcontractors;
---   drop function private.keep_job_with_paid_deposit(), private.keep_deposit_terms();
+--   drop function private.keep_job_with_deposit(), private.keep_deposit_terms();
 --   drop type public.deposit_status;
 
 create type public.deposit_status as enum (
@@ -66,6 +70,8 @@ create table public.deposits (
   paid_at timestamptz,
   released_at timestamptz,
   paid_out_at timestamptz,
+  -- When the bank last returned a payout that had been reported paid.
+  returned_at timestamptz,
   updated_at timestamptz not null default now(),
   -- The company is part of both keys, so a deposit cannot point into another tenant.
   foreign key (company_id, job_id) references public.jobs (company_id, id) on delete cascade,
@@ -73,8 +79,12 @@ create table public.deposits (
     references public.subcontractors (company_id, id)
 );
 
+-- One active deposit per job. A returned one is left out: its job may have taken another deposit
+-- by the time the bank returns it, and the return must still be recorded. request_deposit counts
+-- it as active all the same.
 create unique index deposits_one_active_per_job_idx
-  on public.deposits (job_id) where status in ('pending', 'paid', 'released');
+  on public.deposits (job_id)
+  where status in ('pending', 'paid', 'released') and returned_at is null;
 create index deposits_company_id_job_id_idx on public.deposits (company_id, job_id);
 create index deposits_company_id_subcontractor_id_idx
   on public.deposits (company_id, subcontractor_id);
@@ -87,9 +97,13 @@ create table public.stripe_events (
   id text primary key check (id ~ '^evt_[A-Za-z0-9_]+$' and char_length(id) <= 255),
   type text not null check (char_length(type) between 1 and 100),
   account text check (char_length(account) <= 255),
+  -- The id of the object the event is about: how a release finds a payout event that came first.
+  object_id text check (char_length(object_id) <= 255),
   received_at timestamptz not null default now(),
   outcome text not null check (outcome in ('applied', 'ignored', 'mismatch', 'out_of_order'))
 );
+
+create index stripe_events_object_id_idx on public.stripe_events (object_id);
 
 create table public.outbound_events (
   id uuid primary key default gen_random_uuid(),
@@ -139,38 +153,48 @@ create trigger deposits_set_updated_at
   before update on public.deposits
   for each row execute function private.set_updated_at();
 
--- A job whose customer has paid stays, or the record of the money would go with it. Deposits
--- that were not paid go with their job. No company row means the company itself is being
--- deleted, which takes its jobs and their deposits with it.
-create function private.keep_job_with_paid_deposit()
+-- A job with a deposit stays, whatever the deposit's status: the record of the money would go
+-- with it, and deleting jobs would free requests of the daily limit. A request that is being made
+-- right now holds the job's row, so the delete waits for it and then sees its deposit. No company
+-- row means the company itself is being deleted, which takes its jobs and their deposits with it.
+create function private.keep_job_with_deposit()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
 begin
-  if exists (select 1 from public.companies c where c.id = old.company_id) then
-    -- Two statements: the lock waits for a payment that is being applied right now, and the
-    -- next one, with a new snapshot, sees it. One statement with the status in it would lock
-    -- only the rows that were already paid.
-    perform 1 from public.deposits d
+  if exists (select 1 from public.companies c where c.id = old.company_id) and exists (
+    select 1 from public.deposits d
     where d.company_id = old.company_id and d.job_id = old.id
-    for update;
-    if exists (
-      select 1 from public.deposits d
-      where d.company_id = old.company_id and d.job_id = old.id
-        and d.status in ('paid', 'released', 'paid_out')
-    ) then
-      raise exception 'job has a paid deposit' using errcode = '23503';
-    end if;
+  ) then
+    raise exception 'job has a deposit' using errcode = '23503';
   end if;
   return old;
 end
 $$;
 
-create trigger jobs_keep_paid_deposit
+create trigger jobs_keep_deposit
   before delete on public.jobs
-  for each row execute function private.keep_job_with_paid_deposit();
+  for each row execute function private.keep_job_with_deposit();
+
+-- What a run of the log says came in: the event type and the stored amount, that of the payout
+-- for a payout event. No id and no name.
+create function private.stripe_run_input(p_type text, p_deposit public.deposits)
+returns text
+language sql
+immutable
+security definer
+set search_path = ''
+as $$
+  select format('%s, %s %s', p_type,
+    to_char(
+      case
+        when p_type like 'payout.%' then p_deposit.amount_minor - p_deposit.fee_minor
+        else p_deposit.amount_minor
+      end / 100.0, 'FM999990.00'),
+    upper(p_deposit.currency))
+$$;
 
 -- The office
 --
@@ -245,6 +269,15 @@ begin
     raise exception 'daily deposit limit reached' using errcode = 'P0003';
   end if;
 
+  -- The index refuses a second active deposit, but leaves returned ones out.
+  if exists (
+    select 1 from public.deposits d
+    where d.company_id = target_company_id and d.job_id = p_job_id
+      and d.returned_at is not null and d.status in ('paid', 'released')
+  ) then
+    raise exception 'job already has an active deposit' using errcode = '23505';
+  end if;
+
   -- The fee is a tenth, rounded down: an integer division. amount * 10 / 100 would overflow on
   -- a huge amount before the check of the table could refuse it.
   insert into public.deposits
@@ -294,7 +327,9 @@ begin
 end
 $$;
 
--- For a Stripe call that failed right after the request: it frees the job for another one.
+-- For a Stripe call that failed right after the request: it frees the job for another one. With
+-- a Checkout Session attached the customer can still pay, so such a deposit ends only through
+-- Stripe's checkout.session.expired event.
 create function public.expire_deposit(p_deposit_id uuid)
 returns boolean
 language plpgsql
@@ -306,6 +341,7 @@ begin
   set status = 'expired'
   where d.id = p_deposit_id
     and d.status = 'pending'
+    and d.stripe_checkout_session_id is null
     and d.company_id in (select private.company_ids_with_role(
       array['admin', 'manager']::public.member_role[]));
 
@@ -313,7 +349,10 @@ begin
 end
 $$;
 
--- paid to released, with the payout that was made for it, once the job is done.
+-- paid to released, with the payout that was made for it, once the job is done. Stripe's events
+-- about that payout may have arrived already, when they matched no deposit: one that says it was
+-- paid takes the deposit on to paid_out, and one that says it failed leaves the deposit paid,
+-- with false as the answer.
 create function public.release_deposit(p_deposit_id uuid, p_payout_id text)
 returns boolean
 language plpgsql
@@ -324,7 +363,8 @@ declare
   target_company_id uuid;
   target_job_id uuid;
   job_state public.job_status;
-  deposit_state public.deposit_status;
+  deposit public.deposits;
+  connected_account text;
 begin
   select d.company_id, d.job_id into target_company_id, target_job_id
   from public.deposits d
@@ -336,18 +376,23 @@ begin
     return false;
   end if;
 
+  -- Takes turns with an event about the same payout (apply_stripe_event): without this, the two
+  -- could run at once, neither seeing what the other writes, and the event would be lost. It is
+  -- taken before any row, as there.
+  perform pg_advisory_xact_lock(hashtextextended('stripe_payout:' || p_payout_id, 0));
+
   -- The job first and then the deposit, the order in which deleting a job locks them.
   select j.status into job_state
   from public.jobs j
   where j.company_id = target_company_id and j.id = target_job_id
   for share;
 
-  select d.status into deposit_state
+  select d.* into deposit
   from public.deposits d
   where d.id = p_deposit_id
   for update;
 
-  if not found or deposit_state <> 'paid' then
+  if not found or deposit.status <> 'paid' then
     return false;
   end if;
   if job_state is distinct from 'done' then
@@ -364,6 +409,34 @@ begin
     released_at = now()
   where id = p_deposit_id;
 
+  select s.stripe_account_id into connected_account
+  from public.subcontractors s
+  where s.company_id = target_company_id and s.id = deposit.subcontractor_id;
+
+  -- A failure is the later news of the two, so it wins over a success.
+  if exists (
+    select 1 from public.stripe_events e
+    where e.object_id = p_payout_id and e.account = connected_account
+      and e.type = 'payout.failed'
+  ) then
+    update public.deposits
+    set status = 'paid', stripe_payout_id = null, released_at = null, released_by = null
+    where id = p_deposit_id;
+    return false;
+  end if;
+
+  if exists (
+    select 1 from public.stripe_events e
+    where e.object_id = p_payout_id and e.account = connected_account
+      and e.type = 'payout.paid'
+  ) then
+    update public.deposits set status = 'paid_out', paid_out_at = now()
+    where id = p_deposit_id;
+    perform private.log_demo_run('stripe-connect-payouts',
+      private.stripe_run_input('payout.paid', deposit), 'payout sent to the subcontractor',
+      null, 'ok');
+  end if;
+
   return true;
 end
 $$;
@@ -376,7 +449,8 @@ $$;
 --
 --   duplicate     the id was recorded before; nothing else happens
 --   applied       the deposit moved
---   ignored       an unknown type or object, or a session that is completed but not yet paid
+--   ignored       an unknown type or object, or a session that is completed but not yet paid. A
+--                 payout event that matches no deposit is one: release_deposit looks for it
 --   mismatch      the amount, currency or connected account is not that of the deposit
 --   out_of_order  the deposit is not in the status that the event moves it from
 --
@@ -398,7 +472,7 @@ security definer
 set search_path = ''
 as $$
 declare
-  object_id text := p_object ->> 'id';
+  target_id text := p_object ->> 'id';
   intent_id text := p_object ->> 'payment_intent';
   deposit public.deposits;
   connected_account text;
@@ -413,8 +487,8 @@ begin
   end if;
 
   -- The event goes in first: its primary key is what concurrent deliveries queue on.
-  insert into public.stripe_events (id, type, account, outcome)
-  values (p_event_id, p_type, p_account, result)
+  insert into public.stripe_events (id, type, account, object_id, outcome)
+  values (p_event_id, p_type, p_account, target_id, result)
   on conflict (id) do nothing;
 
   if not found then
@@ -428,12 +502,15 @@ begin
   then
     select d.* into deposit
     from public.deposits d
-    where d.stripe_checkout_session_id = object_id
+    where d.stripe_checkout_session_id = target_id
     for update;
   elsif p_type in ('payout.paid', 'payout.failed') then
+    -- Takes turns with the release of the same payout (release_deposit): whichever comes second
+    -- sees what the first one wrote.
+    perform pg_advisory_xact_lock(hashtextextended('stripe_payout:' || target_id, 0));
     select d.* into deposit
     from public.deposits d
-    where d.stripe_payout_id = object_id
+    where d.stripe_payout_id = target_id
     for update;
   end if;
 
@@ -454,6 +531,14 @@ begin
         and lower(p_object ->> 'currency') <> deposit.currency)
     then
       result := 'mismatch';
+    elsif p_type = 'payout.failed' and deposit.status = 'paid_out' then
+      -- The bank returned it after all. Held again, so that it can be released once more.
+      update public.deposits
+      set status = 'paid', stripe_payout_id = null, released_at = null, released_by = null,
+        paid_out_at = null, returned_at = now()
+      where id = deposit.id;
+      result := 'applied';
+      done := 'payout returned; deposit held again';
     elsif deposit.status <> 'released' then
       result := 'out_of_order';
     elsif p_type = 'payout.paid' then
@@ -535,17 +620,10 @@ begin
 
   update public.stripe_events set outcome = result where id = p_event_id;
 
-  -- A run is the type, which is one of the six above by now, and the stored amount: no id and
-  -- no name. An ignored event is not a run.
+  -- The type is one of the six above by now: an ignored event is not a run.
   if result <> 'ignored' then
     perform private.log_demo_run('stripe-connect-payouts',
-      format('%s, %s %s', p_type,
-        to_char(
-          case
-            when p_type like 'payout.%' then deposit.amount_minor - deposit.fee_minor
-            else deposit.amount_minor
-          end / 100.0, 'FM999990.00'),
-        upper(deposit.currency)),
+      private.stripe_run_input(p_type, deposit),
       case result
         when 'applied' then done
         when 'mismatch' then 'refused: amount or account does not match'
@@ -583,6 +661,63 @@ begin
 end
 $$;
 
+-- Delivery of the outbound events
+
+-- Up to p_limit waiting events, 1 to 50, oldest first, each counted as one more attempt. Claims
+-- that run at the same time skip each other's rows. A claim holds its rows for its own
+-- transaction only, so a claim made while an earlier one is still being delivered returns the
+-- same event again: the receiver tells them apart by the event's id.
+create function public.claim_outbound_events(p_limit integer default 10)
+returns setof public.outbound_events
+language sql
+security definer
+set search_path = ''
+as $$
+  -- Materialized, so that the limit is applied once, whatever plan the update takes.
+  with picked as materialized (
+    select o.id
+    from public.outbound_events o
+    where o.status = 'pending' and o.attempts < 5
+    order by o.created_at, o.id
+    limit least(greatest(coalesce(p_limit, 10), 1), 50)
+    for update skip locked
+  ), claimed as (
+    update public.outbound_events o
+    set attempts = o.attempts + 1
+    from picked p
+    where o.id = p.id
+    returning o.*
+  )
+  select c.* from claimed c order by c.created_at, c.id
+$$;
+
+-- What became of a claimed event. A failed fifth attempt is the last. False for an event that
+-- is not waiting.
+create function public.finish_outbound_event(
+  p_id uuid,
+  p_delivered boolean,
+  p_error text default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  update public.outbound_events o
+  set status = case
+      when p_delivered then 'delivered'
+      when o.attempts >= 5 then 'failed'
+      else 'pending'
+    end,
+    delivered_at = case when p_delivered then now() end,
+    last_error = case when p_delivered then null else left(p_error, 300) end
+  where o.id = p_id and o.status = 'pending';
+
+  return found;
+end
+$$;
+
 -- Grants
 
 -- Nobody writes these through the API, the service role included: rows come from the functions
@@ -594,7 +729,8 @@ grant select on table public.subcontractors, public.deposits, public.outbound_ev
 
 revoke all on function
   private.keep_deposit_terms(),
-  private.keep_job_with_paid_deposit()
+  private.keep_job_with_deposit(),
+  private.stripe_run_input(text, public.deposits)
   from public, anon, authenticated, service_role;
 
 revoke all on function
@@ -603,7 +739,9 @@ revoke all on function
   public.expire_deposit(uuid),
   public.release_deposit(uuid, text),
   public.apply_stripe_event(text, text, text, jsonb),
-  public.set_subcontractor_account(uuid, text)
+  public.set_subcontractor_account(uuid, text),
+  public.claim_outbound_events(integer),
+  public.finish_outbound_event(uuid, boolean, text)
   from public, anon, authenticated, service_role;
 -- The office acts as a signed-in person, so not even the service role may call these.
 grant execute on function
@@ -614,7 +752,9 @@ grant execute on function
   to authenticated;
 grant execute on function
   public.apply_stripe_event(text, text, text, jsonb),
-  public.set_subcontractor_account(uuid, text)
+  public.set_subcontractor_account(uuid, text),
+  public.claim_outbound_events(integer),
+  public.finish_outbound_event(uuid, boolean, text)
   to service_role;
 
 -- Policies

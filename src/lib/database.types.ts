@@ -53,14 +53,14 @@ export type Database = {
                   ]
                 },"deposits": {
                   Row: {
-                    "amount_minor": number,"company_id": string,"created_at": string,"currency": string,"fee_minor": number,"id": string,"job_id": string,"paid_at": string | null,"paid_out_at": string | null,"released_at": string | null,"released_by": string | null,"requested_by": string,"status": Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id": string | null,"stripe_payment_intent_id": string | null,"stripe_payout_id": string | null,"subcontractor_id": string,"updated_at": string
+                    "amount_minor": number,"company_id": string,"created_at": string,"currency": string,"fee_minor": number,"id": string,"job_id": string,"paid_at": string | null,"paid_out_at": string | null,"released_at": string | null,"released_by": string | null,"requested_by": string,"returned_at": string | null,"status": Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id": string | null,"stripe_payment_intent_id": string | null,"stripe_payout_id": string | null,"subcontractor_id": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "amount_minor": number,"company_id": string,"created_at"?: string,"currency": string,"fee_minor": number,"id"?: string,"job_id": string,"paid_at"?: string | null,"paid_out_at"?: string | null,"released_at"?: string | null,"released_by"?: string | null,"requested_by": string,"status"?: Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id"?: string | null,"stripe_payment_intent_id"?: string | null,"stripe_payout_id"?: string | null,"subcontractor_id": string,"updated_at"?: string
+                    "amount_minor": number,"company_id": string,"created_at"?: string,"currency": string,"fee_minor": number,"id"?: string,"job_id": string,"paid_at"?: string | null,"paid_out_at"?: string | null,"released_at"?: string | null,"released_by"?: string | null,"requested_by": string,"returned_at"?: string | null,"status"?: Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id"?: string | null,"stripe_payment_intent_id"?: string | null,"stripe_payout_id"?: string | null,"subcontractor_id": string,"updated_at"?: string
                   }
                   Update: {
-                    "amount_minor"?: number,"company_id"?: string,"created_at"?: string,"currency"?: string,"fee_minor"?: number,"id"?: string,"job_id"?: string,"paid_at"?: string | null,"paid_out_at"?: string | null,"released_at"?: string | null,"released_by"?: string | null,"requested_by"?: string,"status"?: Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id"?: string | null,"stripe_payment_intent_id"?: string | null,"stripe_payout_id"?: string | null,"subcontractor_id"?: string,"updated_at"?: string
+                    "amount_minor"?: number,"company_id"?: string,"created_at"?: string,"currency"?: string,"fee_minor"?: number,"id"?: string,"job_id"?: string,"paid_at"?: string | null,"paid_out_at"?: string | null,"released_at"?: string | null,"released_by"?: string | null,"requested_by"?: string,"returned_at"?: string | null,"status"?: Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id"?: string | null,"stripe_payment_intent_id"?: string | null,"stripe_payout_id"?: string | null,"subcontractor_id"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -287,14 +287,14 @@ isOneToOne: false
                   ]
                 },"stripe_events": {
                   Row: {
-                    "account": string | null,"id": string,"outcome": string,"received_at": string,"type": string
+                    "account": string | null,"id": string,"object_id": string | null,"outcome": string,"received_at": string,"type": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "account"?: string | null,"id": string,"outcome": string,"received_at"?: string,"type": string
+                    "account"?: string | null,"id": string,"object_id"?: string | null,"outcome": string,"received_at"?: string,"type": string
                   }
                   Update: {
-                    "account"?: string | null,"id"?: string,"outcome"?: string,"received_at"?: string,"type"?: string
+                    "account"?: string | null,"id"?: string,"object_id"?: string | null,"outcome"?: string,"received_at"?: string,"type"?: string
                   }
                   Relationships: [
                     
@@ -331,6 +331,24 @@ isOneToOne: false
 "attach_checkout_session":
 { Args: { "p_deposit_id": string,"p_payment_intent_id"?: string,"p_session_id": string }; Returns: boolean
                            },
+"claim_outbound_events":
+{ Args: { "p_limit"?: number }; Returns: {
+              "attempts": number,
+"company_id": string,
+"created_at": string,
+"delivered_at": string | null,
+"id": string,
+"last_error": string | null,
+"payload": NonNullable<Json>,
+"status": string,
+"type": string
+            }[]
+                          SetofOptions: {
+        from: "*"
+        to: "outbound_events"
+        isOneToOne: false
+        isSetofReturn: true
+      } },
 "create_job_from_inquiry":
 { Args: { "p_address": string,"p_inquiry_id": string,"p_scheduled_for"?: string,"p_title": string }; Returns: string
                            },
@@ -344,6 +362,9 @@ isOneToOne: false
                            },
 "expire_deposit":
 { Args: { "p_deposit_id": string }; Returns: boolean
+                           },
+"finish_outbound_event":
+{ Args: { "p_delivered": boolean,"p_error"?: string,"p_id": string }; Returns: boolean
                            },
 "ingest_inquiry_event":
 { Args: { "p_company_slug": string,"p_duration_ms"?: number,"p_event_id": string,"p_inquiry": Json,"p_source": string,"p_summary": Json,"p_type": string }; Returns: {

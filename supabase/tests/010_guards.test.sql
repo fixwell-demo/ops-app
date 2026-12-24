@@ -74,8 +74,9 @@ $$;
 -- covers, and the service role alone may call it (130_reset_demo). job_file_orphans is there for
 -- the same reset: it names the stored files that have no row, and the service role alone may call
 -- it. apply_stripe_event is there for the webhook, and set_subcontractor_account for the setup
--- script of the connected accounts: the service role alone may call them, and needs no write
--- grant on the tables (160_deposits). The next guard limits who may call each kind.
+-- script of the connected accounts; claim_outbound_events and finish_outbound_event are how the
+-- server delivers the outbound events. The service role alone may call these four, and needs no
+-- write grant on the tables (160_deposits). The next guard limits who may call each kind.
 create function pg_temp.functions_bypassing_rls() returns setof text language sql as $$
   select p.proname::text from pg_temp.public_functions() p
   where p.prosecdef
@@ -93,6 +94,10 @@ create function pg_temp.functions_bypassing_rls() returns setof text language sq
         select 'public.apply_stripe_event(text,text,text,jsonb)'
         union all
         select 'public.set_subcontractor_account(uuid,text)'
+        union all
+        select 'public.claim_outbound_events(integer)'
+        union all
+        select 'public.finish_outbound_event(uuid,boolean,text)'
       ) exempt(signature)
       where to_regprocedure(exempt.signature)::oid = p.oid)
 $$;
