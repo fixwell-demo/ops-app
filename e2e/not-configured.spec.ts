@@ -1,5 +1,7 @@
 // An app without Supabase settings. It is not the one the suite starts, so this runs only
-// against a server named by PLAYWRIGHT_BASE_URL that was started without them.
+// against a server named by PLAYWRIGHT_BASE_URL that was started without them. In CI the
+// `build` job runs it against the image; in the `e2e` job, whose app is configured, it is
+// skipped on purpose.
 import { expect, test } from './fixtures';
 
 test.skip(!process.env.PLAYWRIGHT_BASE_URL, 'needs a server started without Supabase settings');
