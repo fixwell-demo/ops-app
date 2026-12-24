@@ -42,6 +42,10 @@ jobs:
       - run: npm ci
       - run: npm run db:start
       - run: npm run test:db
+      - name: Generated database types are up to date
+        run: |
+          npm run gen:types
+          git diff --exit-code -- src/lib/database.types.ts
 
   e2e:
     runs-on: ubuntu-latest

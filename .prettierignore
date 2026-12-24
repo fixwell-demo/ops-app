@@ -5,6 +5,8 @@
 *.md
 showcase.yml
 package-lock.json
+# Written by `npm run gen:types`; CI compares it byte for byte.
+src/lib/database.types.ts
 next-env.d.ts
 out/
 coverage/
