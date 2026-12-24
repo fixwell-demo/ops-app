@@ -37,6 +37,32 @@ export type Database = {
                   Relationships: [
                     
                   ]
+                },"inbound_events": {
+                  Row: {
+                    "company_id": string,"id": string,"inquiry_id": string | null,"received_at": string,"source": string,"summary": NonNullable<Json>,"type": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "company_id": string,"id": string,"inquiry_id"?: string | null,"received_at"?: string,"source": string,"summary": NonNullable<Json>,"type": string
+                  }
+                  Update: {
+                    "company_id"?: string,"id"?: string,"inquiry_id"?: string | null,"received_at"?: string,"source"?: string,"summary"?: NonNullable<Json>,"type"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "inbound_events_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "inbound_events_company_id_inquiry_id_fkey"
+      columns: ["company_id","inquiry_id"]
+isOneToOne: false
+      referencedRelation: "inquiries"
+      referencedColumns: ["company_id","id"]
+    }
+                  ]
                 },"inquiries": {
                   Row: {
                     "company_id": string,"created_at": string,"customer_email": string | null,"customer_name": string,"customer_phone": string | null,"id": string,"message": string,"service_type": Database["public"]['Enums']["service_type"],"source": Database["public"]['Enums']["inquiry_source"],"status": Database["public"]['Enums']["inquiry_status"],"updated_at": string
@@ -117,6 +143,11 @@ isOneToOne: false
           Functions: {
             "create_job_from_inquiry":
 { Args: { "p_address": string,"p_inquiry_id": string,"p_scheduled_for"?: string,"p_title": string }; Returns: string
+                           },
+"ingest_inquiry_event":
+{ Args: { "p_company_slug": string,"p_event_id": string,"p_inquiry": Json,"p_source": string,"p_summary": Json,"p_type": string }; Returns: {
+              "duplicate": boolean,"inquiry_id": string
+            }[]
                            }
           }
           Enums: {

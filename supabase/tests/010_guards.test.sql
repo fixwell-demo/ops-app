@@ -1,6 +1,6 @@
 -- Schema-wide rules, so that a table or view added later cannot silently skip them.
 begin;
-select plan(35);
+select plan(40);
 select tests.create_fixture();
 
 create function pg_temp.tables_without_rls() returns setof text language sql as $$
@@ -39,8 +39,23 @@ create function pg_temp.public_functions() returns setof pg_proc language sql as
                     where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
 $$;
 
+-- One exemption, by signature so that an overload is still reported: ingest_inquiry_event is in
+-- public because the API exposes only that schema, and is security definer so that the service
+-- role needs no right to write the delivery log. The next guard limits who may call it.
 create function pg_temp.functions_bypassing_rls() returns setof text language sql as $$
-  select proname::text from pg_temp.public_functions() where prosecdef
+  select proname::text from pg_temp.public_functions()
+  where prosecdef
+    and oid is distinct from
+      to_regprocedure('public.ingest_inquiry_event(text,uuid,text,text,jsonb,jsonb)')::oid
+$$;
+
+-- Such a function ignores row-level security, so execute is its only gate. Grantee 0 is PUBLIC.
+create function pg_temp.definer_functions_beyond_service_role() returns setof text
+language sql as $$
+  select distinct p.proname::text from pg_temp.public_functions() p
+  cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+  where p.prosecdef
+    and a.grantee not in (p.proowner, 'service_role'::regrole)
 $$;
 
 create function pg_temp.functions_with_search_path() returns setof text language sql as $$
@@ -54,7 +69,7 @@ create function pg_temp.functions_open_to_anon() returns setof text language sql
 $$;
 
 select has_table('public'::name, t::name, 'table public.' || t || ' exists')
-from unnest(array['companies', 'memberships', 'inquiries', 'jobs']) t;
+from unnest(array['companies', 'memberships', 'inquiries', 'jobs', 'inbound_events']) t;
 
 select is_empty('select pg_temp.tables_without_rls()',
   'every table in schema public has row-level security enabled');
@@ -70,7 +85,9 @@ select is_empty(
   'every policy in schema public applies to signed-in users only');
 
 select is_empty('select pg_temp.functions_bypassing_rls()',
-  'every function in schema public runs with the rights of its caller');
+  'every function in schema public runs with the rights of its caller, bar the named exemption');
+select is_empty('select pg_temp.definer_functions_beyond_service_role()',
+  'every security definer function in schema public is executable by the service role only');
 select is_empty('select pg_temp.functions_with_search_path()',
   'every function in schema public has an empty search_path');
 select is_empty('select pg_temp.functions_open_to_anon()',
@@ -100,6 +117,10 @@ select ok(
     and has_table_privilege('service_role', 'public.' || t, 'delete'),
   'the service role can read and write ' || t)
 from unnest(array['companies', 'memberships', 'inquiries', 'jobs']) t;
+-- The delivery log is written by ingest_inquiry_event alone.
+select table_privs_are('public', 'inbound_events', r, array['SELECT'],
+  'the ' || r || ' role may only select inbound_events')
+from unnest(array['authenticated', 'service_role']) r;
 
 -- Helper functions of the policies.
 select has_function('private', 'my_company_ids', array[]::text[],
@@ -145,6 +166,8 @@ select ok('guard_probe_view' in (select pg_temp.views_bypassing_rls()),
   'the guard reports a new view that is not security_invoker');
 select ok('guard_probe_function' in (select pg_temp.functions_bypassing_rls()),
   'the guard reports a new function that is security definer');
+select ok('guard_probe_function' in (select pg_temp.definer_functions_beyond_service_role()),
+  'the guard reports a new security definer function that another role may execute');
 select ok('guard_probe_function' in (select pg_temp.functions_with_search_path()),
   'the guard reports a new function without an empty search_path');
 select ok('guard_probe_function' in (select pg_temp.functions_open_to_anon()),
