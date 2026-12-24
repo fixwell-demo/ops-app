@@ -1,7 +1,7 @@
 -- ingest_inquiry_event: one inbound event becomes one inquiry of one company, however often it
 -- is delivered, and inbound_events records it for the office of that company.
 begin;
-select plan(109);
+select plan(115);
 select tests.create_fixture();
 
 create temp table event (key text primary key, id uuid not null default gen_random_uuid());
@@ -191,6 +191,26 @@ select is(tests.snapshot('public.inquiries'), (select inquiries from after_first
   'a duplicate leaves the stored inquiry unchanged');
 select is(tests.snapshot('public.inbound_events'), (select events from after_first),
   'a duplicate leaves the recorded event unchanged');
+
+-- The same event id for another company
+select is(
+  pg_temp.as_server(pg_temp.call(pg_temp.event('first'), company => 'test-company-b')),
+  to_jsonb('error 23505'::text),
+  'the event id of company A delivered for company B is refused');
+select throws_ok(
+  pg_temp.call(pg_temp.event('first'), company => 'test-company-b'),
+  '23505', 'event id belongs to another company', 'the refusal says why');
+select is(pg_temp.totals(), (select totals from after_first),
+  'the refused delivery adds no inquiry and no event to either company');
+select is(tests.snapshot('public.inquiries'), (select inquiries from after_first),
+  'the refused delivery leaves every inquiry unchanged');
+select is(tests.snapshot('public.inbound_events'), (select events from after_first),
+  'the refused delivery leaves the original event unchanged');
+select is(
+  pg_temp.as_server(pg_temp.call(pg_temp.event('first'))),
+  jsonb_build_array(
+    jsonb_build_object('inquiry_id', pg_temp.first_inquiry(), 'duplicate', true)),
+  'the company of the event still gets its duplicate answer');
 
 -- Another event
 create temp table second_call as

@@ -42,7 +42,8 @@ create policy "Office staff can read inbound events of their company"
   );
 
 -- Records the event and creates its inquiry in one transaction. A repeated event id returns the
--- inquiry of the first delivery (null if it has been deleted since) and writes nothing.
+-- inquiry of the first delivery (null if it has been deleted since) and writes nothing. An id
+-- already recorded for another company raises 23505, so no company learns another's ids.
 --
 -- It is in public because the API (PostgREST RPC) only reaches exposed schemas. It is security
 -- definer, so execute is the gate: the service role only, which needs no right to write the log.
@@ -86,7 +87,10 @@ begin
     return query
       select e.inquiry_id, true
       from public.inbound_events e
-      where e.id = p_event_id;
+      where e.id = p_event_id and e.company_id = target_company_id;
+    if not found then
+      raise exception 'event id belongs to another company' using errcode = '23505';
+    end if;
     return;
   end if;
 
