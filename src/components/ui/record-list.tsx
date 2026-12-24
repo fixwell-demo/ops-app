@@ -66,7 +66,9 @@ export function RecordList({ columns, rows, empty }: RecordListProps) {
                 <td className="px-3 py-1">
                   <Link
                     href={row.href}
-                    className="flex min-h-11 items-center font-semibold text-accent underline"
+                    // A name can be one long word. `anywhere`, unlike `break-word`, also lets
+                    // the table make the column narrower than that word.
+                    className="flex min-h-11 min-w-32 items-center font-semibold wrap-anywhere text-accent underline"
                   >
                     {row.title}
                   </Link>
