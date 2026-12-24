@@ -2,7 +2,7 @@
 -- and masked names. Anyone reads it through demo_runs_for, nobody writes it through the API,
 -- and a failure to write it never fails the work it describes.
 begin;
-select plan(189);
+select plan(220);
 
 -- Only the two companies of the fixture, so that "the other company" is known, and an empty
 -- log. All of it is rolled back.
@@ -95,18 +95,14 @@ create function pg_temp.file_row(
 $$;
 
 -- The isolation check as `label`: what it answers, or "error <sqlstate>" as a JSON string.
-create function pg_temp.check_as(label text, duration int default null) returns jsonb
+create function pg_temp.check_as(label text) returns jsonb
 language plpgsql as $$
 declare
   result jsonb;
 begin
   if label = 'anon' then perform tests.login_anon(); else perform tests.login_as(label); end if;
   begin
-    if duration is null then
-      result := public.run_isolation_check();
-    else
-      result := public.run_isolation_check(duration);
-    end if;
+    result := public.run_isolation_check();
   exception when others then
     result := to_jsonb('error ' || sqlstate);
   end;
@@ -173,15 +169,20 @@ select is(private.mask_name(v.name), v.masked, 'the name ' || v.what || ' is mas
 from (values
   ('of two words', 'Avery Pemberton', 'A*** P***'),
   ('of one word', 'Cher', 'C***'),
+  ('in lower case', 'avery pemberton', 'A*** P***'),
   ('that is null', null, '***'),
   ('that is empty', '', '***'),
   ('that is blank', E' \t\n ', '***'),
   ('with stray spaces', E'  Ana \t\n  Lima  ', 'A*** L***'),
-  ('of seven words', 'Aa Bb Cc Dd Ee Ff Gg', 'A*** B*** C*** D*** E***'),
-  ('with accents', 'Élodie Ñandú', 'É*** Ñ***'),
-  ('written as markup', '<b>Bo</b>', 'b***'),
+  ('of seven words', 'Aa Bb Cc Dd Ee Ff Gg', 'A*** B***'),
+  ('that spells a word one letter at a time', 'h a c k e d', 'H*** A***'),
+  ('with accents', 'Élodie Ñandú', '*** ***'),
+  ('in another script', 'Anna Петрова', 'A*** ***'),
+  ('that is digits', '1 2 3 4 5', '*** ***'),
+  ('that is an email address', 'x@example.com', 'X***'),
+  ('written as markup', '<b>Bo</b>', '***'),
   ('that is a phone number', '555-0110', '***'),
-  ('with a number in it', 'Unit 7 Holdings', 'U*** H***')
+  ('with a number in it', 'Unit 7 Holdings', 'U*** ***')
 ) v(what, name, masked);
 
 select ok(
@@ -254,9 +255,9 @@ select is_empty('select * from pg_temp.log()', 'and is not a run');
 select is(pg_temp.as_user('a_dispatcher', pg_temp.form_inquiry('a', 'electrical')), 'ok',
   'a dispatcher enters an inquiry, after ingestion in the same transaction');
 select results_eq('select * from pg_temp.log()',
-  $$ values ('nextjs-supabase-app', 'new inquiry through the form (electrical)',
+  $$ values ('nextjs-supabase-app', 'new inquiry entered by staff (electrical)',
     'stored for the caller''s company', 'ok') $$,
-  'an inquiry through the form is one run');
+  'an inquiry entered by staff is one run');
 delete from public.demo_runs;
 
 select is(pg_temp.as_user('outsider', pg_temp.form_inquiry('a', 'electrical')), 'error 42501',
@@ -383,9 +384,131 @@ select is(pg_temp.as_user(u.label, u.statement), 'ok', 'file ' || u.step || ' is
 from (select * from upload order by step) u;
 select results_eq('select * from pg_temp.log()',
   $$ select 'supabase-auth-storage', input,
-       'stored in the private bucket; opened only through signed links', 'ok'
+       'file registered; upload authorised for the private bucket', 'ok'
      from upload order by step $$,
   'every attached file is one run with its type, size and role, and no name');
+delete from public.demo_runs;
+
+-- ---------------------------------------------------------------------------------------------
+-- One statement, one run, however many rows it touches
+-- ---------------------------------------------------------------------------------------------
+
+-- The signals sent on the channel of company A.
+create function pg_temp.signals() returns bigint language sql as $$
+  select count(*) from realtime.messages
+  where topic = 'company:' || tests.company('a') || ':jobs' and event = 'job_changed'
+$$;
+create temp table signals_before as select pg_temp.signals() as total;
+
+create temp table bulk (step int, statement text, input text);
+insert into bulk values
+  (1, format(
+    'insert into public.jobs (company_id, title, service_type, address)
+     select %L, ''Bulk '' || n, ''other'', ''11 Hidden Way, Northbay''
+     from generate_series(1, 200) n', tests.company('a')),
+    '200 jobs inserted'),
+  (2, 'update public.jobs set notes = ''Private note.'' where title like ''Bulk %''',
+    '200 jobs updated'),
+  (3, 'delete from public.jobs where title like ''Bulk %''', '200 jobs deleted');
+
+select is(pg_temp.as_user('a_manager', b.statement), 'ok', 'bulk change ' || b.step || ' is made')
+from (select * from bulk order by step) b;
+select results_eq('select * from pg_temp.log()',
+  $$ select 'supabase-realtime', input, 'signal sent on the company''s private channel', 'ok'
+     from bulk order by step $$,
+  'a statement that touches 200 jobs is one run that says how many');
+select is(pg_temp.signals() - (select total from signals_before), 600::bigint,
+  'and every job still has its own signal');
+delete from public.demo_runs;
+
+select is(pg_temp.as_user('a_manager', s), 'ok', 'a statement that touches no row runs')
+from unnest(array[
+  'update public.jobs set notes = ''x'' where false',
+  'delete from public.jobs where false',
+  'insert into public.inquiries (company_id, source, service_type, customer_name, message)
+     select company_id, source, service_type, customer_name, message
+     from public.inquiries where false']) s;
+select is_empty('select * from pg_temp.log()', 'and logs nothing');
+
+-- Five jobs, three of them made from an inquiry.
+select is(pg_temp.as_user('a_manager', format(
+    'insert into public.jobs (company_id, inquiry_id, title, service_type, address)
+     select %L, case when n <= 3 then %L::uuid end, ''Some '' || n, ''other'', ''Somewhere''
+     from generate_series(1, 5) n', tests.company('a'), tests.inquiry('a1'))), 'ok',
+  'five jobs in one statement, three from an inquiry');
+select results_eq('select skill, input from pg_temp.log() order by skill',
+  $$ values ('nextjs-supabase-app', '3 jobs created from inquiries'),
+    ('supabase-realtime', '5 jobs inserted') $$,
+  'the app and the signal each log one run');
+delete from public.demo_runs;
+
+select is(pg_temp.as_user('a_manager', format(
+    'insert into public.jobs (company_id, inquiry_id, title, service_type, address)
+     select %L, case when n = 1 then %L::uuid end, ''Pair '' || n, ''cleaning'', ''Somewhere''
+     from generate_series(1, 2) n', tests.company('a'), tests.inquiry('a1'))), 'ok',
+  'two jobs, one of them from an inquiry');
+select results_eq(
+  $$ select input from pg_temp.log() where skill = 'nextjs-supabase-app' $$,
+  array['job created from an inquiry (cleaning)'],
+  'a single job from an inquiry is described as before');
+delete from public.demo_runs;
+
+select is(pg_temp.as_user('a_manager', format(
+    'insert into public.inquiries (company_id, source, service_type, customer_name, message)
+     select %L, ''phone'', ''cleaning'', ''Caller '' || n, ''Call back.''
+     from generate_series(1, 8) n', tests.company('a'))), 'ok',
+  'eight inquiries in one statement');
+select results_eq('select * from pg_temp.log()',
+  $$ values ('nextjs-supabase-app', '8 inquiries entered by staff',
+    'stored for the caller''s company', 'ok') $$,
+  'are one run that says how many');
+delete from public.demo_runs;
+
+select is(pg_temp.as_user('a_manager', format(
+    'insert into public.job_files (id, company_id, job_id, object_path, original_name,
+       content_type, size_bytes, uploaded_by)
+     select f.id, %1$L, %2$L, %1$L || ''/'' || %2$L || ''/'' || f.id || ''.png'', ''a.png'',
+       ''image/png'', 68, %3$L
+     from (select gen_random_uuid() as id from generate_series(1, 5)) f',
+    tests.company('a'), tests.job('a_open'), tests.uid('a_manager'))), 'ok',
+  'five files in one statement');
+select results_eq('select * from pg_temp.log()',
+  $$ values ('supabase-auth-storage', '5 files registered',
+    'file registered; upload authorised for the private bucket', 'ok') $$,
+  'are one run that says how many');
+delete from public.demo_runs;
+
+-- ---------------------------------------------------------------------------------------------
+-- At most 20 runs of a skill a minute
+-- ---------------------------------------------------------------------------------------------
+
+select is(pg_temp.as_user('a_manager', format(
+    $f$ do $do$ begin
+          for n in 1..30 loop
+            insert into public.jobs (company_id, title, service_type, address)
+            values (%L, 'Rate ' || n, 'other', 'Somewhere');
+          end loop;
+        end $do$ $f$, tests.company('a'))), 'ok',
+  '30 single-row statements inside a minute');
+select is((select count(*)::int from public.demo_runs where skill = 'supabase-realtime'), 20,
+  'write 20 runs');
+select is((select count(*)::int from public.jobs where title like 'Rate %'), 30,
+  'and all 30 jobs are there');
+select private.log_demo_run('quiet-skill', 'i', 'o', 0, 'ok');
+select is((select count(*)::int from public.demo_runs where skill = 'quiet-skill'), 1,
+  'one skill at its limit does not silence another');
+update public.demo_runs set at = now() - interval '59 seconds';
+update public.jobs set notes = 'Later.' where title = 'Rate 1';
+select is((select count(*)::int from public.demo_runs where skill = 'supabase-realtime'), 20,
+  'runs of the last 60 seconds count against the limit');
+update public.demo_runs set at = now() - interval '61 seconds';
+update public.jobs set notes = 'Much later.' where title = 'Rate 1';
+select is((select count(*)::int from public.demo_runs where skill = 'supabase-realtime'), 21,
+  'older ones do not');
+delete from public.demo_runs;
+
+select private.log_demo_run('slow-skill', 'i', 'o', 2147483647, 'ok');
+select is((select duration_ms from public.demo_runs), 600000, 'a duration is at most 10 minutes');
 delete from public.demo_runs;
 
 -- ---------------------------------------------------------------------------------------------
@@ -394,27 +517,31 @@ delete from public.demo_runs;
 
 select hasnt_function('public', 'log_isolation_check',
   'no function takes counts from the caller');
-select has_function('public', 'run_isolation_check', array['integer'],
-  'public.run_isolation_check(integer) exists');
+select has_function('public', 'run_isolation_check', array[]::text[],
+  'public.run_isolation_check() exists');
+select is(
+  (select count(*)::int from pg_proc
+   where proname = 'run_isolation_check' and pronargs > 0),
+  0, 'the caller passes nothing, not even a duration');
 select ok(
   (select not prosecdef and proconfig = array['search_path=""'] from pg_proc
-   where oid = 'public.run_isolation_check(integer)'::regprocedure),
+   where oid = 'public.run_isolation_check()'::regprocedure),
   'it runs with the rights of its caller and has an empty search_path');
 select is(
   (select proowner::regrole::text from pg_proc
-   where oid = 'private.run_isolation_check(integer)'::regprocedure),
+   where oid = 'private.run_isolation_check()'::regprocedure),
   'isolation_probe',
   'the counting behind it runs as a role that row-level security binds like the caller');
-select ok(has_function_privilege('authenticated', 'public.run_isolation_check(integer)',
+select ok(has_function_privilege('authenticated', 'public.run_isolation_check()',
     'execute'), 'signed-in users may call it');
 select ok(
-  not has_function_privilege(r, 'public.run_isolation_check(integer)', 'execute'),
+  not has_function_privilege(r, 'public.run_isolation_check()', 'execute'),
   'the ' || r || ' role may not call it')
 from unnest(array['anon', 'service_role']) r;
 select ok(not has_function_privilege(r, f, 'execute'),
   'the ' || r || ' role cannot execute ' || f)
 from unnest(array['anon', 'authenticated', 'service_role']) r,
-     unnest(array['private.log_isolation_result(uuid,public.member_role,jsonb,integer)',
+     unnest(array['private.log_isolation_result(uuid,public.member_role,jsonb)',
        'private.other_company_ids()']) f;
 
 select is(pg_temp.check_as(w), '"error 42501"'::jsonb, tests.who(w) || ' cannot run a check')
@@ -438,36 +565,40 @@ select ok(
   'company ' || upper(co) || ' has inquiries, jobs and drafts to count')
 from unnest(array['a', 'b']) co;
 
-select is(pg_temp.check_as('a_manager', 321), pg_temp.truth('a'),
+select is(pg_temp.check_as('a_manager'), pg_temp.truth('a'),
   'a manager of A gets the own counts and nothing of B, and the refused calls used no minute');
 select results_eq('select * from pg_temp.log()',
   $$ select 'supabase-rls',
-       'manager of T*** C*** A*** asks for T*** C*** B***''s inquiries, jobs and drafts',
+       'manager of T*** C*** asks for T*** C***''s inquiries, jobs and drafts',
        format('0 rows, 0 rows, 0 rows; own rows: %s, %s, %s',
          t #>> '{own,inquiries}', t #>> '{own,jobs}', t #>> '{own,drafts}'),
        'ok'
      from pg_temp.truth('a') t $$,
   'one run, with the text the database wrote and the counts it made');
-select is((select duration_ms from public.demo_runs), 321, 'the measured duration is kept');
+select ok((select duration_ms between 0 and 60000 from public.demo_runs),
+  'its duration is the database''s own');
 
-select is(pg_temp.check_as(w), '"error P0005"'::jsonb,
-  tests.who(w) || ' is refused within a minute of the company''s last check')
+select is(pg_temp.check_as(w), pg_temp.truth('a'),
+  tests.who(w) || ' still gets the counts within a minute of the company''s last logged check')
 from unnest(array['a_manager', 'a_admin']) w;
 select pg_temp.forget_checks('59 seconds');
-select is(pg_temp.check_as('a_manager'), '"error P0005"'::jsonb, 'also after 59 seconds');
-select is((select count(*)::int from public.demo_runs), 1, 'the refused checks are not logged');
+select is(pg_temp.check_as('a_manager'), pg_temp.truth('a'), 'also after 59 seconds');
+select is((select count(*)::int from public.demo_runs), 1, 'none of those is logged');
+select is(
+  (select checked_at from private.isolation_checks where company_id = tests.company('a')),
+  now() - interval '59 seconds',
+  'and none of them starts the minute again');
 select is(pg_temp.check_as('b_manager'), pg_temp.truth('b'),
   'a manager of B gets the own counts and nothing of A, on the minute of B');
-select is(
+select matches(
   (select result || ': ' || input from public.demo_runs order by id desc limit 1),
-  'ok: manager of T*** C*** B*** asks for T*** C*** A***''s inquiries, jobs and drafts',
-  'and is one more run');
+  '^ok: manager of T\*\*\* C\*\*\* asks for ', 'and is one more run');
 select pg_temp.forget_checks('61 seconds');
 delete from public.demo_runs;
 select is(pg_temp.check_as('a_admin'), pg_temp.truth('a'),
-  'after a minute the company is let through again');
+  'after a minute the company is asked again');
 select matches((select input from public.demo_runs), '^admin of ',
-  'the run names the role of who asked');
+  'and logged, with the role of who asked');
 
 -- A leak has to show: each table is opened in turn to everybody who is signed in.
 create function pg_temp.check_with_leak(leaking text) returns text language plpgsql as $$
@@ -503,7 +634,7 @@ values ('eeeeeeee-0000-4000-8000-000000000000', 'Third Company', 'third-company'
 select pg_temp.forget_checks();
 select is(pg_temp.check_as('a_manager'), pg_temp.truth('a'), 'with a third company');
 select is((select input from public.demo_runs),
-  'manager of T*** C*** A*** asks for the other companies'' inquiries, jobs and drafts',
+  'manager of T*** C*** asks for the other companies'' inquiries, jobs and drafts',
   'the run does not name one of them');
 delete from public.companies where id = 'eeeeeeee-0000-4000-8000-000000000000';
 delete from public.demo_runs;
@@ -532,17 +663,17 @@ select is(pg_temp.as_user(w, s), 'error 42501', tests.who(w) || ' cannot forge a
 from unnest(array['anon', 'a_admin', 'a_manager']) w,
      unnest(array[
        'select private.log_isolation_result(tests.company(''a''), ''manager'',
-          ''{"own": {}, "other": {"inquiries": 9}}'', 1)',
+          ''{"own": {}, "other": {"inquiries": 9}}'')',
        'select private.log_demo_run(''supabase-rls'', ''i'', ''o'', 0, ''error'')',
        'insert into private.isolation_checks (company_id, checked_at)
           values (tests.company(''b''), now())',
        'insert into public.demo_runs (skill, input, output, duration_ms, result)
           values (''supabase-rls'', ''i'', ''o'', 0, ''error'')']) s;
-select is(pg_temp.as_user(w, 'select private.run_isolation_check(1)'), 'error 42501',
+select is(pg_temp.as_user(w, 'select private.run_isolation_check()'), 'error 42501',
   tests.who(w) || ' is refused by the private function as by the public one')
 from unnest(array['anon', 'outsider', 'a_dispatcher']) w;
 select is_empty('select * from pg_temp.log()', 'none of that wrote a run');
-select is(pg_temp.as_user('a_manager', 'select private.run_isolation_check(1)'), 'ok',
+select is(pg_temp.as_user('a_manager', 'select private.run_isolation_check()'), 'ok',
   'a manager can reach the private function, which takes no counts');
 select results_eq(
   'select output, result from pg_temp.log()',
@@ -617,14 +748,17 @@ drop trigger demo_runs_broken on public.demo_runs;
 
 select private.log_demo_run('other-skill', 'kept ' || n, 'o', 1, 'ok')
 from generate_series(1, 3) n;
-select private.log_demo_run('cap-skill', 'run ' || n, 'o', 1, 'ok')
+-- A backlog of old runs, as a busy day leaves it, and one more.
+insert into public.demo_runs (skill, at, input, output, duration_ms, result)
+select 'cap-skill', now() - interval '1 day' + n * interval '1 second', 'run ' || n, 'o', 1, 'ok'
 from generate_series(1, 250) n;
+select private.log_demo_run('cap-skill', 'run 251', 'o', 1, 'ok');
 select is(
   (select count(*)::int from public.demo_runs where skill = 'cap-skill'), 200,
   'a skill keeps 200 runs');
 select is(
   (select min(split_part(input, ' ', 2)::int) from public.demo_runs where skill = 'cap-skill'),
-  51, 'the newest ones');
+  52, 'the newest ones');
 select is(
   (select count(*)::int from public.demo_runs where skill = 'other-skill'), 3,
   'the cap of one skill does not take from another');
@@ -660,12 +794,12 @@ update public.demo_runs set at = now() + interval '1 hour'
 where skill = 'cap-skill' and input = 'run 100';
 select is(
   tests.read_as('anon', $$ select input from public.demo_runs_for('cap-skill') $$),
-  (select array(select 'run ' || n from generate_series(202, 250) n
+  (select array(select 'run ' || n from generate_series(203, 251) n
      union all select 'run 100' order by 1))::text,
   'an anonymous visitor gets the 50 newest runs of the skill');
 select results_eq(
   $$ select input from public.demo_runs_for('cap-skill') limit 3 $$,
-  array['run 100', 'run 250', 'run 249'],
+  array['run 100', 'run 251', 'run 250'],
   'newest first, by time and then by order of writing');
 select is(
   tests.read_as(w, $$ select input from public.demo_runs_for('other-skill') $$),

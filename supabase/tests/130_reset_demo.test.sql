@@ -5,7 +5,7 @@
 -- out: auth.users.encrypted_password (salted, and random for admins; checked with crypt) and
 -- auth.identities.id.
 begin;
-select plan(35);
+select plan(44);
 
 -- The bucket of a used local database may hold files. Only the rows, and only in this
 -- transaction.
@@ -91,6 +91,16 @@ select ok(not has_function_privilege(r, 'public.reset_demo()', 'execute'),
 from unnest(array['anon', 'authenticated']) r;
 select ok(has_function_privilege('service_role', 'public.reset_demo()', 'execute'),
   'the service role can execute reset_demo');
+-- The API gives the service role 8 seconds a statement; it lifts that to what the function says.
+select ok(
+  (select proconfig @> array['statement_timeout=5min'] from pg_proc
+   where oid = 'public.reset_demo()'::regprocedure),
+  'reset_demo allows itself more time than the API gives a request');
+select ok(not has_function_privilege(r, 'public.job_file_orphans()', 'execute'),
+  'the ' || r || ' role cannot execute job_file_orphans')
+from unnest(array['anon', 'authenticated']) r;
+select ok(has_function_privilege('service_role', 'public.job_file_orphans()', 'execute'),
+  'the service role can execute job_file_orphans');
 select ok(not has_function_privilege(r, 'private.seed_demo()', 'execute'),
   'the ' || r || ' role cannot execute seed_demo')
 from unnest(array['anon', 'authenticated', 'service_role']) r;
@@ -99,6 +109,8 @@ select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
 select throws_ok('select public.reset_demo()', '42501', null,
   'an anonymous visitor is refused');
+select throws_ok('select * from public.job_file_orphans()', '42501', null,
+  'an anonymous visitor cannot list the files without a row');
 reset role;
 create function pg_temp.refused_as(company int, n int) returns text language plpgsql as $$
 declare
@@ -208,21 +220,27 @@ select set_eq(
     'private.isolation_checks', 'auth.users', 'auth.identities', 'auth.sessions'],
   'the visitors changed every table that is compared');
 
--- A stored file stops the reset: emptying the bucket is not the database's to do.
-create temp table dirty as select * from pg_temp.state();
+-- Stored files do not stand in the way: emptying the bucket is not the database's to do, and an
+-- upload that arrives at any moment must not hold the reset off. One file has a row, two have
+-- none.
 insert into storage.objects (bucket_id, name)
-values ('job-files', 'left/over/file.png');
-set local role service_role;
-select throws_ok('select public.reset_demo()', 'P0008', 'empty the job-files bucket first',
-  'a reset refuses while the bucket holds an object');
-reset role;
-select results_eq('select * from pg_temp.state()', 'select * from dirty',
-  'the refused reset changed nothing');
-delete from storage.objects where bucket_id = 'job-files';
-
+select 'job-files', object_path from public.job_files;
+insert into storage.objects (bucket_id, name)
+values ('job-files', 'left/over/file.png'),
+  ('job-files', pg_temp.row_id(1, 0, 0) || '/' || pg_temp.row_id(1, 2, 1) || '/stray.png');
 -- An object of another bucket is none of its business.
 insert into storage.buckets (id, name) values ('other-bucket', 'other-bucket');
 insert into storage.objects (bucket_id, name) values ('other-bucket', 'keep.png');
+
+create temp table visitor_file as select object_path from public.job_files;
+grant select on visitor_file to service_role;
+set local role service_role;
+select bag_eq(
+  'select * from public.job_file_orphans()',
+  $$ values ('left/over/file.png'),
+       ('11111111-0000-4000-8000-000000000000/11111111-2222-4000-8000-000000000001/stray.png') $$,
+  'the files without a row are listed, and no other');
+reset role;
 
 -- The reset, as the server calls it.
 create temp table runs_before as select count(*) as total from public.demo_runs;
@@ -236,7 +254,17 @@ select set_config('request.jwt.claims', '', true);
 select is(
   (select counts from first_reset),
   '{"companies": 2, "users": 10, "inquiries": 16, "jobs": 16, "drafts": 12}'::jsonb,
-  'it answers with what is there now');
+  'it answers with what is there now, stored files or not');
+select is((select count(*)::int from storage.objects where bucket_id = 'job-files'), 3,
+  'the stored files are left for the caller to remove');
+set local role service_role;
+select bag_eq(
+  'select * from public.job_file_orphans()',
+  $$ select object_path from visitor_file
+     union all values ('left/over/file.png'),
+       ('11111111-0000-4000-8000-000000000000/11111111-2222-4000-8000-000000000001/stray.png') $$,
+  'after a reset every stored file is one without a row');
+reset role;
 
 -- The real account is the one thing that stays.
 select is(
@@ -301,6 +329,55 @@ select results_eq(
   $$ select skill from public.demo_runs where id > (select id from last_run) $$,
   array['supabase-realtime'],
   'a job changed after a reset is logged again');
+
+-- The most that visitors can pile up: both companies at their caps of 300 inquiries and 300 jobs
+-- and with 60 files each, every new inquiry with an approved draft and its queued reply.
+delete from storage.objects where bucket_id = 'job-files';
+
+insert into public.inquiries
+  (company_id, source, service_type, customer_name, customer_email, message)
+select c.id, 'form', 'other', 'Flood ' || n, 'flood@example.com', repeat('m', 5000)
+from public.companies c,
+  lateral generate_series(
+    (select count(*) from public.inquiries i where i.company_id = c.id) + 1, 300) n;
+insert into public.jobs (company_id, title, service_type, address, notes)
+select c.id, 'Flood ' || n, 'other', 'Somewhere', repeat('n', 5000)
+from public.companies c,
+  lateral generate_series(
+    (select count(*) from public.jobs j where j.company_id = c.id) + 1, 300) n;
+insert into public.job_files (id, company_id, job_id, object_path, original_name,
+  content_type, size_bytes, uploaded_by)
+select f.id, f.company_id, f.job_id, f.company_id || '/' || f.job_id || '/' || f.id || '.png',
+  'flood.png', 'image/png', 68, f.uploader
+from (
+  select gen_random_uuid() as id, j.company_id, j.id as job_id,
+    pg_temp.seeded_user(case when j.company_id = pg_temp.row_id(1, 0, 0) then 1 else 2 end, 2)
+      as uploader
+  from (
+    select company_id, id, row_number() over (partition by company_id order by id) as k
+    from public.jobs
+  ) j, generate_series(1, 10) n
+  where j.k <= 6
+) f;
+insert into public.reply_drafts
+  (company_id, inquiry_id, origin, body, status, final_body, decided_at)
+select i.company_id, i.id, 'fixture', 'A draft.', 'approved', 'A reply.', now()
+from public.inquiries i where i.customer_name like 'Flood %';
+insert into public.outbox (company_id, draft_id, to_email, body)
+select d.company_id, d.id, 'flood@example.com', d.final_body
+from public.reply_drafts d join public.inquiries i on i.id = d.inquiry_id
+where i.customer_name like 'Flood %';
+
+select results_eq(
+  $$ select relation, total from pg_temp.state()
+     where relation in ('public.inquiries', 'public.jobs', 'public.job_files') order by 1 $$,
+  $$ values ('public.inquiries', 600::bigint), ('public.job_files', 120), ('public.jobs', 600) $$,
+  'both companies are full');
+set local role service_role;
+select lives_ok('select public.reset_demo()', 'a full demo is still reset');
+reset role;
+select results_eq('select * from pg_temp.state()', 'select * from seeded',
+  'and is the seed again');
 
 select * from finish();
 rollback;

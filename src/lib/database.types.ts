@@ -255,11 +255,14 @@ isOneToOne: false
               "duplicate": boolean,"inquiry_id": string
             }[]
                            },
+"job_file_orphans":
+{ Args: Record<PropertyKey, never>; Returns: string[]
+                           },
 "reset_demo":
 { Args: Record<PropertyKey, never>; Returns: Json
                            },
 "run_isolation_check":
-{ Args: { "p_duration_ms"?: number }; Returns: Json
+{ Args: Record<PropertyKey, never>; Returns: Json
                            }
           }
           Enums: {

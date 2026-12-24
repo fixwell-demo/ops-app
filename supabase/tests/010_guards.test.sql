@@ -1,6 +1,6 @@
 -- Schema-wide rules, so that a table or view added later cannot silently skip them.
 begin;
-select plan(78);
+select plan(82);
 select tests.create_fixture();
 
 create function pg_temp.tables_without_rls() returns setof text language sql as $$
@@ -64,8 +64,9 @@ $$;
 -- public because the API exposes only that schema, and is security definer so that the service
 -- role needs no right to write the delivery log. reset_demo is there for the server's nightly
 -- reset: it rewrites every company and the demo accounts, which no grant of the service role
--- covers, and the service role alone may call it (130_reset_demo). The next guard limits who
--- may call each kind.
+-- covers, and the service role alone may call it (130_reset_demo). job_file_orphans is there for
+-- the same reset: it names the stored files that have no row, and the service role alone may call
+-- it. The next guard limits who may call each kind.
 create function pg_temp.functions_bypassing_rls() returns setof text language sql as $$
   select p.proname::text from pg_temp.public_functions() p
   where p.prosecdef
@@ -77,6 +78,8 @@ create function pg_temp.functions_bypassing_rls() returns setof text language sq
         select 'public.ingest_inquiry_event(text,uuid,text,text,jsonb,jsonb,integer)'
         union all
         select 'public.reset_demo()'
+        union all
+        select 'public.job_file_orphans()'
       ) exempt(signature)
       where to_regprocedure(exempt.signature)::oid = p.oid)
 $$;
@@ -123,6 +126,35 @@ create function pg_temp.functions_open_to_anon() returns setof text language sql
   where has_function_privilege('anon', p.oid, 'execute')
     and not exists (
       select 1 from pg_temp.definer_functions_for_anon() allowed(signature)
+      where to_regprocedure(allowed.signature)::oid = p.oid)
+$$;
+
+-- Functions in schema private that signed-in users may execute: the ones policies call, and the
+-- one behind public.run_isolation_check, which runs with the rights of its caller. A grant on any
+-- other would let SQL that runs as a user reach it.
+create function pg_temp.private_functions_for_signed_in() returns setof text
+language sql as $$
+  values ('private.my_company_ids()'),
+    ('private.company_ids_with_role(public.member_role[])'),
+    ('private.inquiry_has_decision(uuid)'),
+    ('private.realtime_company_id(text)'),
+    ('private.can_read_job(uuid)'),
+    ('private.can_attach_to_job(uuid)'),
+    ('private.may_remove_job_file(uuid,uuid,uuid)'),
+    ('private.job_file_stored(text)'),
+    ('private.can_read_job_object(text)'),
+    ('private.can_upload_job_object(text)'),
+    ('private.can_delete_job_object(text)'),
+    ('private.run_isolation_check()')
+$$;
+
+create function pg_temp.private_functions_beyond_allow_list() returns setof text
+language sql as $$
+  select p.proname::text from pg_proc p
+  where p.pronamespace = to_regnamespace('private')
+    and has_function_privilege('authenticated', p.oid, 'execute')
+    and not exists (
+      select 1 from pg_temp.private_functions_for_signed_in() allowed(signature)
       where to_regprocedure(allowed.signature)::oid = p.oid)
 $$;
 
@@ -266,6 +298,13 @@ select is(
      and proname in ('my_company_ids', 'company_ids_with_role')
      and provolatile = 's' and has_function_privilege('authenticated', oid, 'execute')),
   2, 'signed-in users can execute both helpers, and both are stable');
+select is_empty('select pg_temp.private_functions_beyond_allow_list()',
+  'signed-in users can execute only the allow-listed functions of schema private');
+select is_empty(
+  $$ select signature from pg_temp.private_functions_for_signed_in() allowed(signature)
+     where not coalesce(has_function_privilege(
+       'authenticated', to_regprocedure(signature)::oid, 'execute'), false) $$,
+  'every allow-listed private function exists and signed-in users can execute it');
 
 -- The isolation check counts as a role of its own, which must stay what a signed-in user is:
 -- bound by the same policies, holding nothing more, and not to be assumed by the API.
@@ -284,7 +323,7 @@ from unnest(array['anon', 'authenticated', 'service_role', 'authenticator']) r;
 select is(
   (select array_agg(p.oid::regprocedure::text) from pg_proc p
    where p.proowner = 'isolation_probe'::regrole),
-  array['private.run_isolation_check(integer)'],
+  array['private.run_isolation_check()'],
   'it owns the counting function and no other');
 select is_empty(
   $$ select c.relname from pg_class c where c.relowner = 'isolation_probe'::regrole $$,
@@ -303,6 +342,10 @@ grant execute on function public.guard_probe_signed_in() to authenticated;
 grant execute on function
   public.decide_reply_draft(uuid, public.draft_status, text, text, text) to anon;
 grant execute on function public.reset_demo() to authenticated;
+grant execute on function public.job_file_orphans() to authenticated;
+create function private.guard_probe_private() returns int
+  language sql security definer set search_path = '' as 'select 1';
+grant execute on function private.guard_probe_private() to authenticated;
 
 select ok('guard_probe' in (select pg_temp.tables_without_rls()),
   'the guard reports a new table without row-level security');
@@ -327,6 +370,10 @@ select ok('decide_reply_draft' in (select pg_temp.definer_functions_beyond_servi
   'the guard still reports an allow-listed function that another role may execute');
 select ok('reset_demo' in (select pg_temp.definer_functions_beyond_service_role()),
   'the guard reports reset_demo once another role than the service role may execute it');
+select ok('job_file_orphans' in (select pg_temp.definer_functions_beyond_service_role()),
+  'the guard reports job_file_orphans once another role than the service role may execute it');
+select ok('guard_probe_private' in (select pg_temp.private_functions_beyond_allow_list()),
+  'the guard reports a private function for signed-in users that is not allow-listed');
 
 create policy guard_probe_any_bucket on storage.objects for select to authenticated using (true);
 create policy guard_probe_either on storage.objects for select to authenticated

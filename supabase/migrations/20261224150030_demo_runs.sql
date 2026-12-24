@@ -4,21 +4,23 @@
 -- describes.
 --
 -- Rollback (migrations are forward only):
---   drop trigger inquiries_log_form on public.inquiries;
+--   drop trigger inquiries_log_staff on public.inquiries;
 --   drop trigger jobs_log_from_inquiry on public.jobs;
+--   drop trigger jobs_log_insert on public.jobs;
+--   drop trigger jobs_log_update on public.jobs;
+--   drop trigger jobs_log_delete on public.jobs;
 --   drop trigger job_files_log on public.job_files;
---   drop function private.log_form_inquiry(), private.log_job_from_inquiry(),
---     private.log_job_file();
---   drop function public.run_isolation_check(integer), private.run_isolation_check(integer),
+--   drop function private.log_staff_inquiries(), private.log_jobs_from_inquiry(),
+--     private.log_job_changes(), private.log_job_files();
+--   drop function public.run_isolation_check(), private.run_isolation_check(),
 --     public.demo_runs_for(text);
---   drop function private.log_isolation_result(uuid, public.member_role, jsonb, integer),
+--   drop function private.log_isolation_result(uuid, public.member_role, jsonb),
 --     private.other_company_ids();
 --   drop role isolation_probe;
 --   drop function public.ingest_inquiry_event(text, uuid, text, text, jsonb, jsonb, integer);
--- Then run the "create or replace function" statements of public.ingest_inquiry_event
--- (20261224121203_reply_drafts.sql), private.broadcast_job_change
--- (20261224105135_realtime_job_board.sql, as "create or replace") and public.decide_reply_draft
--- (20261224121203_reply_drafts.sql, likewise), each with the grants that follow it there, and:
+-- Then run the "create or replace function" statement of public.ingest_inquiry_event
+-- (20261224121203_reply_drafts.sql) and that of public.decide_reply_draft (the same file, as
+-- "create or replace"), each with the grants that follow it there, and:
 --   drop function private.log_demo_run(text, text, text, integer, text),
 --     private.mask_name(text), private.role_label(public.member_role);
 --   drop table public.demo_runs, private.isolation_checks;
@@ -46,7 +48,7 @@ create policy "Nobody reads the run log through the table"
   on public.demo_runs for select to authenticated
   using (false);
 
--- When each company last logged an isolation check, for the one-a-minute rule.
+-- When each company last logged an isolation check: it logs one a minute at most.
 create table private.isolation_checks (
   company_id uuid primary key references public.companies (id) on delete cascade,
   checked_at timestamptz not null
@@ -57,8 +59,9 @@ alter table private.isolation_checks enable row level security;
 
 -- Helpers
 
--- The first letter of each of up to five words: "Avery Pemberton" is "A*** P***". A word
--- without a letter is left out, so no digit or punctuation of the input gets through.
+-- The first letters of the first two words: "Avery Pemberton" is "A*** P***". Only an ASCII
+-- letter shows; a word that starts with anything else is "***". A name is whatever a visitor
+-- typed, so little of it may get through: two letters, and no digit, punctuation or other script.
 create function private.mask_name(p_name text)
 returns text
 language sql
@@ -66,13 +69,15 @@ immutable
 security definer
 set search_path = ''
 as $$
-  select coalesce(string_agg(w.letter || '***', ' ' order by w.n), '***')
+  select coalesce(string_agg(
+    case when w.word ~ '^[A-Za-z]' then upper(left(w.word, 1)) || '***' else '***' end,
+    ' ' order by w.n), '***')
   from (
-    select substring(s.word from '[[:alpha:]]') as letter, s.n
+    select s.word, s.n
     from regexp_split_to_table(p_name, '\s+') with ordinality as s(word, n)
-    where s.word ~ '[[:alpha:]]'
+    where s.word <> ''
     order by s.n
-    limit 5
+    limit 2
   ) w
 $$;
 
@@ -92,8 +97,11 @@ as $$
   end
 $$;
 
--- The one way into the log. It keeps the newest 200 runs of each skill. A null duration means
--- the time the statement has taken so far.
+-- The one way into the log. It takes 20 runs of a skill a minute at most, so that one busy
+-- script cannot turn over the whole log of a feature at once, and keeps the newest 200. A run
+-- over the limit is left out without a word. Runs still being committed are not seen, so
+-- writers at the same moment can go over by their number. A null duration means the time the
+-- statement has taken so far; none is over 10 minutes.
 --
 -- It never raises: a run that cannot be written is lost, and the only trace of that is a
 -- warning in the server log. So a gap in the public log does not mean nothing happened, and a
@@ -116,28 +124,38 @@ begin
     return;
   end if;
 
+  if (
+    select count(*) from public.demo_runs d
+    where d.skill = p_skill and d.at > now() - interval '60 seconds'
+  ) >= 20 then
+    return;
+  end if;
+
   insert into public.demo_runs (skill, input, output, duration_ms, result)
   values (
     p_skill,
     left(p_input, 500),
     left(p_output, 500),
-    greatest(coalesce(p_duration_ms,
+    least(greatest(coalesce(p_duration_ms,
       floor(extract(epoch from clock_timestamp() - statement_timestamp()) * 1000)::integer), 0),
+      600000),
     p_result);
 
-  -- Rows that another transaction is removing are skipped, so that no business write waits
-  -- for another one here. The inner query picks the rows before any is locked: a lock next to
-  -- "offset" would take the skipped ones too.
+  -- One statement: the 201st newest run and all older ones. The array is built once, so the
+  -- log is not read again for each row. Rows that another transaction is removing are skipped,
+  -- so that no business write waits for another one here. The lock is taken on the rows picked
+  -- for removal alone: next to "offset" it would take the skipped ones too.
   delete from public.demo_runs d
-  where d.id in (
+  where d.id = any (array(
     select x.id
     from public.demo_runs x
-    where x.id in (
-      select o.id from public.demo_runs o
-      where o.skill = p_skill
-      order by o.at desc, o.id desc
-      offset 200)
-    for update skip locked);
+    where x.skill = p_skill
+      and (x.at, x.id) <= (
+        select o.at, o.id from public.demo_runs o
+        where o.skill = p_skill
+        order by o.at desc, o.id desc
+        offset 200 limit 1)
+    for update skip locked));
 exception when others then
   raise warning 'run of % not logged (sqlstate %)', p_skill, sqlstate;
 end
@@ -261,46 +279,6 @@ begin
 end
 $$;
 
--- Job changes (supabase-realtime). As before, plus the run: the operation and the status, never
--- the job.
-create or replace function private.broadcast_job_change()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  job public.jobs;
-  change text;
-begin
-  if tg_op = 'DELETE' then
-    job := old;
-    change := 'job DELETE';
-  else
-    job := new;
-    change := format('job %s, status %s', tg_op, new.status);
-    if tg_op = 'UPDATE' then
-      if new.status is distinct from old.status then
-        change := format('job UPDATE, status %s → %s', old.status, new.status);
-      end if;
-    end if;
-  end if;
-
-  perform realtime.send(
-    jsonb_build_object(
-      'job_id', job.id,
-      'op', tg_op,
-      'status', case when tg_op <> 'DELETE' then job.status end),
-    'job_changed',
-    'company:' || job.company_id || ':jobs',
-    true);
-
-  perform private.log_demo_run('supabase-realtime', change,
-    'signal sent on the company''s private channel', null, 'ok');
-  return null;
-end
-$$;
-
 -- Decisions (human-approval-queue). As before, plus the run at the end.
 create or replace function public.decide_reply_draft(
   p_draft_id uuid,
@@ -412,77 +390,177 @@ begin
 end
 $$;
 
--- The app (nextjs-supabase-app): an inquiry through the form, and a job made from an inquiry.
--- Both are triggers because create_job_from_inquiry and the form write with the caller's
--- rights, and no API role may call the log.
+-- The writes of the app are logged once a statement, from the rows it touched, so that one bulk
+-- write is one run that says how many. They are triggers because the app and
+-- create_job_from_inquiry write with the caller's rights, and no API role may call the log.
+-- A statement fires its trigger even when it touches no row: that is not a run.
 
-create function private.log_form_inquiry()
+-- Inquiries (nextjs-supabase-app)
+create function private.log_staff_inquiries()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  total bigint;
+  service public.service_type;
 begin
   -- ingest_inquiry_event sets this around its insert: that one is a run of the webhook.
-  if current_setting('fixwell.inquiry_path', true) is distinct from 'webhook' then
+  if current_setting('fixwell.inquiry_path', true) = 'webhook' then
+    return null;
+  end if;
+
+  select count(*), min(n.service_type) into total, service from new_inquiries n;
+  if total > 0 then
     perform private.log_demo_run('nextjs-supabase-app',
-      format('new inquiry through the form (%s)', new.service_type),
+      case
+        when total = 1 then format('new inquiry entered by staff (%s)', service)
+        else format('%s inquiries entered by staff', total)
+      end,
       'stored for the caller''s company', null, 'ok');
   end if;
   return null;
 end
 $$;
 
-create trigger inquiries_log_form
+create trigger inquiries_log_staff
   after insert on public.inquiries
-  for each row execute function private.log_form_inquiry();
+  referencing new table as new_inquiries
+  for each statement execute function private.log_staff_inquiries();
 
-create function private.log_job_from_inquiry()
+-- Jobs made from an inquiry (nextjs-supabase-app)
+create function private.log_jobs_from_inquiry()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  total bigint;
+  service public.service_type;
 begin
-  perform private.log_demo_run('nextjs-supabase-app',
-    format('job created from an inquiry (%s)', new.service_type),
-    'stored for the caller''s company', null, 'ok');
+  select count(*), min(n.service_type) into total, service
+  from new_jobs n
+  where n.inquiry_id is not null;
+  if total > 0 then
+    perform private.log_demo_run('nextjs-supabase-app',
+      case
+        when total = 1 then format('job created from an inquiry (%s)', service)
+        else format('%s jobs created from inquiries', total)
+      end,
+      'stored for the caller''s company', null, 'ok');
+  end if;
   return null;
 end
 $$;
 
 create trigger jobs_log_from_inquiry
   after insert on public.jobs
-  for each row when (new.inquiry_id is not null)
-  execute function private.log_job_from_inquiry();
+  referencing new table as new_jobs
+  for each statement execute function private.log_jobs_from_inquiry();
 
--- Files (supabase-auth-storage): the type, the size and the role of who attached it, never the
--- name. It is logged when the row is written, which comes before the upload.
-
-create function private.log_job_file()
+-- Job changes (supabase-realtime): the operation and the status, never the job. The signal
+-- itself is still sent for every row, by private.broadcast_job_change. A trigger with the rows
+-- of its statement takes one event, so there are three.
+create function private.log_job_changes()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  total bigint;
+  change text;
 begin
-  perform private.log_demo_run('supabase-auth-storage',
-    format('%s, %s kB, attached by %s',
-      new.content_type,
-      ceil(new.size_bytes / 1000.0),
-      private.role_label((
-        select m.role from public.memberships m
-        where m.company_id = new.company_id and m.user_id = new.uploaded_by))),
-    'stored in the private bucket; opened only through signed links', null, 'ok');
+  if tg_op = 'DELETE' then
+    select count(*) into total from old_jobs;
+    change := 'job DELETE';
+  else
+    select count(*) into total from new_jobs;
+    if total = 1 and tg_op = 'INSERT' then
+      select format('job INSERT, status %s', n.status) into change from new_jobs n;
+    elsif total = 1 then
+      select case
+          when o.status is distinct from n.status
+            then format('job UPDATE, status %s → %s', o.status, n.status)
+          else format('job UPDATE, status %s', n.status)
+        end
+        into change
+      from old_jobs o cross join new_jobs n;
+    end if;
+  end if;
+
+  if total > 1 then
+    change := format('%s jobs %s', total,
+      case tg_op when 'INSERT' then 'inserted' when 'UPDATE' then 'updated' else 'deleted' end);
+  end if;
+
+  if total > 0 then
+    perform private.log_demo_run('supabase-realtime', change,
+      'signal sent on the company''s private channel', null, 'ok');
+  end if;
   return null;
 end
 $$;
 
--- After job_files_limit (triggers run in the order of their names), so a refused row logs
--- nothing either way.
+create trigger jobs_log_insert
+  after insert on public.jobs
+  referencing new table as new_jobs
+  for each statement execute function private.log_job_changes();
+
+create trigger jobs_log_update
+  after update on public.jobs
+  referencing old table as old_jobs new table as new_jobs
+  for each statement execute function private.log_job_changes();
+
+create trigger jobs_log_delete
+  after delete on public.jobs
+  referencing old table as old_jobs
+  for each statement execute function private.log_job_changes();
+
+-- Files (supabase-auth-storage): the type, the size and the role of who attached it, never the
+-- name. It is logged when the row is written, which comes before the upload.
+create function private.log_job_files()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  total bigint;
+  attached text;
+begin
+  select count(*) into total from new_files;
+  if total = 0 then
+    return null;
+  end if;
+
+  if total = 1 then
+    select format('%s, %s kB, attached by %s',
+        n.content_type,
+        ceil(n.size_bytes / 1000.0),
+        private.role_label((
+          select m.role from public.memberships m
+          where m.company_id = n.company_id and m.user_id = n.uploaded_by)))
+      into attached
+    from new_files n;
+  else
+    attached := format('%s files registered', total);
+  end if;
+
+  perform private.log_demo_run('supabase-auth-storage', attached,
+    'file registered; upload authorised for the private bucket', null, 'ok');
+  return null;
+end
+$$;
+
+-- A statement's trigger runs after those of its rows, job_files_limit included, so a refused
+-- insert logs nothing.
 create trigger job_files_log
   after insert on public.job_files
-  for each row execute function private.log_job_file();
+  referencing new table as new_files
+  for each statement execute function private.log_job_files();
 
 -- The isolation check (supabase-rls)
 --
@@ -524,13 +602,12 @@ as $$
   where c.id not in (select private.my_company_ids())
 $$;
 
--- The one writer of a check: text, window (once a minute per company, P0005) and run.
+-- The one writer of a check: text, window (one logged check a minute per company) and run.
 -- isolation_probe alone may call it, and only run_isolation_check runs as that role.
 create function private.log_isolation_result(
   p_company_id uuid,
   p_role public.member_role,
-  p_counts jsonb,
-  p_duration_ms integer
+  p_counts jsonb
 )
 returns void
 language plpgsql
@@ -560,8 +637,9 @@ begin
   on conflict (company_id) do update set checked_at = excluded.checked_at
   where k.checked_at <= excluded.checked_at - interval '60 seconds';
 
+  -- Logged less than a minute ago: the caller is still answered, the log stays as it is.
   if not found then
-    raise exception 'this company ran a check less than a minute ago' using errcode = 'P0005';
+    return;
   end if;
 
   perform private.log_demo_run('supabase-rls',
@@ -576,7 +654,7 @@ begin
       p_counts #>> '{own,inquiries}',
       p_counts #>> '{own,jobs}',
       p_counts #>> '{own,drafts}'),
-    p_duration_ms,
+    null,
     case
       when p_counts -> 'other' = '{"inquiries": 0, "jobs": 0, "drafts": 0}' then 'ok'
       else 'error'
@@ -586,7 +664,7 @@ $$;
 
 -- The counting. Owned by isolation_probe (see above), so every read below is under row-level
 -- security, although the function is security definer.
-create function private.run_isolation_check(p_duration_ms integer)
+create function private.run_isolation_check()
 returns jsonb
 language plpgsql
 security definer
@@ -625,43 +703,43 @@ begin
       'drafts', (select count(*) from public.reply_drafts d where d.company_id = any (others))))
     into counts;
 
-  perform private.log_isolation_result(caller_company_id, caller_role, counts, p_duration_ms);
+  perform private.log_isolation_result(caller_company_id, caller_role, counts);
   return counts;
 end
 $$;
 
--- What the API exposes. The caller passes the time it measured and nothing else.
-create function public.run_isolation_check(p_duration_ms integer default null)
+-- What the API exposes. The caller passes nothing.
+create function public.run_isolation_check()
 returns jsonb
 language sql
 security invoker
 set search_path = ''
 as $$
-  select private.run_isolation_check(p_duration_ms)
+  select private.run_isolation_check()
 $$;
 
 -- Grants of the check. They come before the change of owner, after which postgres no longer
 -- holds the right to give them.
 revoke all on function
   private.other_company_ids(),
-  private.log_isolation_result(uuid, public.member_role, jsonb, integer),
-  private.run_isolation_check(integer),
-  public.run_isolation_check(integer)
+  private.log_isolation_result(uuid, public.member_role, jsonb),
+  private.run_isolation_check(),
+  public.run_isolation_check()
   from public, anon, authenticated, service_role;
 grant execute on function
   private.other_company_ids(),
-  private.log_isolation_result(uuid, public.member_role, jsonb, integer)
+  private.log_isolation_result(uuid, public.member_role, jsonb)
   to isolation_probe;
 grant execute on function
-  private.run_isolation_check(integer),
-  public.run_isolation_check(integer)
+  private.run_isolation_check(),
+  public.run_isolation_check()
   to authenticated;
 
 -- Handing a function over needs the right to act as the new owner, and that owner needs the
 -- right to create in the schema. Both are taken back at once.
 grant isolation_probe to postgres with set true, inherit false;
 grant create on schema private to isolation_probe;
-alter function private.run_isolation_check(integer) owner to isolation_probe;
+alter function private.run_isolation_check() owner to isolation_probe;
 revoke create on schema private from isolation_probe;
 revoke isolation_probe from postgres;
 
@@ -671,10 +749,10 @@ revoke all on function
   private.mask_name(text),
   private.role_label(public.member_role),
   private.log_demo_run(text, text, text, integer, text),
-  private.log_form_inquiry(),
-  private.log_job_from_inquiry(),
-  private.log_job_file(),
-  private.broadcast_job_change()
+  private.log_staff_inquiries(),
+  private.log_jobs_from_inquiry(),
+  private.log_job_changes(),
+  private.log_job_files()
   from public, anon, authenticated, service_role;
 
 revoke all on function public.demo_runs_for(text)
