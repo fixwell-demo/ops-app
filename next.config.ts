@@ -15,7 +15,11 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   // Keep the Next CLI from writing extra files into the repository.
   agentRules: false,
-  experimental: { agentUpgrade: false },
+  experimental: {
+    agentUpgrade: false,
+    // One attached file of 5 MB (5120 kB) with its multipart form; the default is 1 MB.
+    serverActions: { bodySizeLimit: '5200kb' },
+  },
   async headers() {
     return [{ source: '/:path*', headers: securityHeaders }];
   },

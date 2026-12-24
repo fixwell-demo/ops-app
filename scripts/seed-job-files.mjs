@@ -85,17 +85,27 @@ export function rowFor(sample, uploadedBy) {
   };
 }
 
+/**
+ * The URL and the publishable key, from the environment or else from the env file.
+ *
+ * @param {Record<string, string | undefined>} env
+ * @param {string} file content of .env.local
+ */
+export function settingsFrom(env, file) {
+  const local = parseEnv(file);
+  return ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'].map((name) => {
+    const value = env[name] || local[name];
+    if (!value) throw new Error(`${name} is not set. Run: npm run env:local`);
+    return value;
+  });
+}
+
 async function readSettings() {
   const file = await readFile('.env.local', 'utf8').catch((error) => {
     if (error.code === 'ENOENT') return '';
     throw error;
   });
-  const local = parseEnv(file);
-  return ['NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY'].map((name) => {
-    const value = process.env[name] || local[name];
-    if (!value) throw new Error(`${name} is not set. Run: npm run env:local`);
-    return value;
-  });
+  return settingsFrom(process.env, file);
 }
 
 /** Adds one file. Returns false when it was there already. */

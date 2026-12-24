@@ -10,6 +10,11 @@ export type Result = {
   count?: number;
 };
 type Operation = 'select' | 'insert' | 'update' | 'delete';
+export type StorageCall = { bucket: string; method: string; args: unknown[] };
+export type StorageResult = {
+  data: unknown;
+  error: { statusCode: string; message: string } | null;
+};
 export type Query = {
   table: string;
   operation: Operation;
@@ -26,6 +31,22 @@ export function fakeSupabase(role: Role | null) {
   const calls: { name: string; args: unknown }[] = [];
   const results = new Map<string, Result>();
   const queued = new Map<string, Result[]>();
+  const storageCalls: StorageCall[] = [];
+  const storageResults = new Map<string, StorageResult>();
+  /** Table and storage operations in the order they were made. */
+  const log: string[] = [];
+
+  const bucketApi = (bucket: string) =>
+    Object.fromEntries(
+      ['upload', 'remove', 'createSignedUrl'].map((method) => [
+        method,
+        async (...args: unknown[]): Promise<StorageResult> => {
+          storageCalls.push({ bucket, method, args });
+          log.push(`storage.${method}`);
+          return storageResults.get(method) ?? { data: null, error: null };
+        },
+      ]),
+    );
 
   function from(table: string) {
     const query: Query = { table, operation: 'select', filters: {} };
@@ -44,6 +65,7 @@ export function fakeSupabase(role: Role | null) {
         };
       }
       queries.push(query);
+      log.push(`${table}.${query.operation}`);
       const key = `${table}.${query.operation}`;
       return queued.get(key)?.shift() ?? results.get(key) ?? { data: null, error: null };
     };
@@ -85,6 +107,7 @@ export function fakeSupabase(role: Role | null) {
       }),
     },
     from: vi.fn(from),
+    storage: { from: bucketApi },
     rpc: vi.fn(async (name: string, args: unknown): Promise<Result> => {
       calls.push({ name, args });
       return results.get(`rpc.${name}`) ?? { data: null, error: null };
@@ -95,6 +118,10 @@ export function fakeSupabase(role: Role | null) {
     client: client as unknown as Awaited<ReturnType<typeof createClient>>,
     queries,
     calls,
+    storageCalls,
+    log,
+    respondStorage: (method: string, result: Partial<StorageResult>) =>
+      storageResults.set(method, { data: null, error: null, ...result }),
     respondRpc: (name: string, result: Partial<Result>) =>
       results.set(`rpc.${name}`, { data: null, error: null, ...result }),
     writes: () => queries.filter((query) => query.operation !== 'select'),

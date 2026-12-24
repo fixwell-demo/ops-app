@@ -1,7 +1,7 @@
 import { crc32 } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { DEMO_PASSWORD } from '../src/lib/auth/demo-logins';
-import { PASSWORD, PNG, rowFor, SAMPLES, samplePdf } from './seed-job-files.mjs';
+import { PASSWORD, PNG, rowFor, SAMPLES, samplePdf, settingsFrom } from './seed-job-files.mjs';
 
 /** The chunk types of a PNG, each checked against its CRC. */
 function chunks(png: Buffer) {
@@ -73,5 +73,24 @@ describe('rowFor', () => {
 describe('the demo sign-in', () => {
   it('uses the published demo password', () => {
     expect(PASSWORD).toBe(DEMO_PASSWORD);
+  });
+});
+
+describe('the settings', () => {
+  const file = 'SUPABASE_URL=http://127.0.0.1:1\nSUPABASE_PUBLISHABLE_KEY=from-file\n';
+
+  it('are read from the env file under the names the app uses', () => {
+    expect(settingsFrom({}, file)).toEqual(['http://127.0.0.1:1', 'from-file']);
+  });
+
+  it('come from the environment first', () => {
+    expect(settingsFrom({ SUPABASE_PUBLISHABLE_KEY: 'from-env' }, file)).toEqual([
+      'http://127.0.0.1:1',
+      'from-env',
+    ]);
+  });
+
+  it('are asked for by name when one is missing', () => {
+    expect(() => settingsFrom({}, '')).toThrow('SUPABASE_URL is not set. Run: npm run env:local');
   });
 });

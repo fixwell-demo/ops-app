@@ -12,26 +12,39 @@ import { SERVICE_TYPE_LABELS } from '@/lib/labels';
 import { createClient } from '@/lib/supabase/server';
 import { deleteJob } from '../actions';
 import { EditJobForm } from '../edit-job-form';
+import { Attachments } from './files/attachments';
 import { ProgressForm } from '../progress-form';
 import { jobIdSchema } from '../schemas';
 
 export default async function JobPage({ params }: { params: Promise<{ id: string }> }) {
-  const { role, companyId } = await requireSession();
+  const session = await requireSession();
+  const { role, companyId } = session;
   if (!can(role, 'job:read')) notFound();
   const id = jobIdSchema.safeParse((await params).id);
   if (!id.success) notFound();
 
   const supabase = await createClient();
-  const [job, team] = await Promise.all([
+  const showFiles = can(role, 'file:read');
+  const [job, team, files] = await Promise.all([
     supabase.from('jobs').select('*').eq('id', id.data).eq('company_id', companyId).maybeSingle(),
     supabase
       .from('memberships')
       .select('user_id, display_name, role')
       .eq('company_id', companyId)
       .order('display_name', { ascending: true }),
+    showFiles
+      ? supabase
+          .from('job_files')
+          .select('id, original_name, content_type, size_bytes, uploaded_by, created_at')
+          .eq('job_id', id.data)
+          .eq('company_id', companyId)
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+      : null,
   ]);
   if (job.error) throw new Error(`Reading a job failed: ${job.error.code}`);
   if (team.error) throw new Error(`Reading the team failed: ${team.error.code}`);
+  if (files?.error) throw new Error(`Reading the files failed: ${files.error.code}`);
   // Another technician's job is not returned at all.
   if (!job.data) notFound();
   const row = job.data;
@@ -73,6 +86,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           </Card>
         )}
         {!office && can(role, 'job:progress') && <ProgressForm job={row} />}
+        {files && <Attachments job={row} files={files.data} team={team.data} session={session} />}
         {can(role, 'job:delete') && (
           <ConfirmDelete
             action={deleteJob}

@@ -5,6 +5,7 @@ import {
   fromDateTimeInput,
   toDateTimeInput,
   formatAge,
+  formatFileSize,
 } from './format';
 
 describe('display', () => {
@@ -57,5 +58,19 @@ describe('formatAge', () => {
     [9 * 24 * 60 * 60 + 5, '9 days'],
   ])('%i seconds: %s', (seconds, age) => {
     expect(formatAge(ago(seconds), now)).toBe(age);
+  });
+});
+
+describe('formatFileSize', () => {
+  it.each([
+    [1, '1 kB'],
+    [70, '1 kB'],
+    [2048, '2 kB'],
+    [1024 * 1024 - 600, '1023 kB'],
+    [1024 * 1024 - 1, '1.0 MB'],
+    [1.25 * 1024 * 1024, '1.3 MB'],
+    [5 * 1024 * 1024, '5.0 MB'],
+  ])('writes %i bytes as %s', (bytes, written) => {
+    expect(formatFileSize(bytes)).toBe(written);
   });
 });
