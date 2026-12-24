@@ -3,7 +3,7 @@ project: ops-app
 entries:
   - skill: supabase-rls
     title: Row-level security per tenant, proven by pgTAP tests
-    status: planned
+    status: live
     url: https://app.fixwelldemo.com/demo/rls
     try: 'Press "Run the isolation check" and see that neither demo manager can read a single row of the other company.'
     source: supabase/migrations/
@@ -11,7 +11,7 @@ entries:
     runs: https://app.fixwelldemo.com/demo/runs?skill=supabase-rls
   - skill: supabase-realtime
     title: Live job board on Supabase Realtime
-    status: planned
+    status: live
     url: https://app.fixwelldemo.com/login
     try: 'Sign in as the Fixwell dispatcher and open Board, sign in as the Fixwell manager in a private window, change a job''s status there and watch the first window move the card.'
     source: src/app/(app)/board/
@@ -19,7 +19,7 @@ entries:
     runs: https://app.fixwelldemo.com/demo/runs?skill=supabase-realtime
   - skill: supabase-edge-functions
     title: Edge Functions for signed webhooks
-    status: planned
+    status: live
     url: https://github.com/fixwell-demo/ops-app#inbound-webhook
     try: 'Run the stack locally, send signed, badly signed and stale events with the sender script and compare the answers.'
     source: supabase/functions/inbound-inquiry/
@@ -27,7 +27,7 @@ entries:
     runs: https://app.fixwelldemo.com/demo/runs?skill=supabase-edge-functions
   - skill: supabase-auth-storage
     title: Supabase Auth with roles, and Storage with signed links
-    status: planned
+    status: live
     url: https://app.fixwelldemo.com/login
     try: 'Sign in as the Fixwell dispatcher, open a job, attach a photo or a PDF and open it through its 60-second link.'
     source: src/app/(app)/jobs/[id]/files/
@@ -35,7 +35,7 @@ entries:
     runs: https://app.fixwelldemo.com/demo/runs?skill=supabase-auth-storage
   - skill: nextjs-supabase-app
     title: Next.js App Router application on Supabase
-    status: planned
+    status: live
     url: https://app.fixwelldemo.com/login
     try: 'Sign in as the Fixwell dispatcher, create an inquiry and turn it into a job.'
     source: src/app/
@@ -51,7 +51,7 @@ entries:
     runs:
   - skill: human-approval-queue
     title: Approval queue for AI-drafted customer replies
-    status: planned
+    status: live
     url: https://app.fixwelldemo.com/login
     try: 'Sign in as the Fixwell manager, open Approvals, then approve a drafted reply after editing it, or reject it with a note.'
     source: src/app/(app)/approvals/
