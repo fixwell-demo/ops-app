@@ -46,7 +46,7 @@ $$;
 --   that owns the draft (110_reply_drafts).
 create function pg_temp.definer_functions_for_signed_in() returns setof text
 language sql as $$
-  values ('public.decide_reply_draft(uuid,public.draft_status,text,text)')
+  values ('public.decide_reply_draft(uuid,public.draft_status,text,text,text)')
 $$;
 
 -- Exemptions are by signature, so that an overload is still reported. ingest_inquiry_event is in
@@ -204,7 +204,7 @@ create function public.guard_probe_signed_in() returns int
   language sql security definer set search_path = '' as 'select 1';
 grant execute on function public.guard_probe_signed_in() to authenticated;
 grant execute on function
-  public.decide_reply_draft(uuid, public.draft_status, text, text) to anon;
+  public.decide_reply_draft(uuid, public.draft_status, text, text, text) to anon;
 
 select ok('guard_probe' in (select pg_temp.tables_without_rls()),
   'the guard reports a new table without row-level security');

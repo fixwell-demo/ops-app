@@ -1,12 +1,23 @@
 -- Approval queue for replies to customers. Every reply starts as a draft that waits for a person.
 -- It is decided once, pending to approved or rejected, and an approved text is queued in outbox.
 -- The demo sends no email. Draft text is untrusted: it is stored as it is and never interpreted.
+-- Two changes to public.inquiries, a table of an earlier migration, are at the end: addresses
+-- must be a single address, and an inquiry with a decided draft cannot be deleted through the API.
 --
 -- Rollback (migrations are forward only). The drafts, the decisions and the outbox go with their
 -- tables. First run the "create function public.ingest_inquiry_event" statement of
 -- 20261224113611_inbound_events.sql as "create or replace function", so that ingestion stops
 -- writing drafts, then:
---   drop function public.decide_reply_draft(uuid, public.draft_status, text, text);
+--   alter table public.inquiries drop constraint inquiries_customer_email_shape;
+--   drop policy "Admins and managers can delete undecided inquiries"
+--     on public.inquiries;
+--   create policy "Admins and managers can delete inquiries of their company"
+--     on public.inquiries for delete to authenticated
+--     using (company_id in (select private.company_ids_with_role(
+--       array['admin', 'manager']::public.member_role[])));
+--   drop trigger inquiries_keep_decided on public.inquiries;
+--   drop function private.keep_decided_inquiry(), private.inquiry_has_decision(uuid);
+--   drop function public.decide_reply_draft(uuid, public.draft_status, text, text, text);
 --   drop table public.outbox, public.reply_drafts;
 --   drop function private.create_reply_draft(uuid, uuid, public.draft_origin, text, uuid),
 --     private.sample_reply(public.service_type, text, text),
@@ -58,7 +69,10 @@ create table public.outbox (
   id uuid primary key default gen_random_uuid(),
   company_id uuid not null references public.companies (id) on delete cascade,
   draft_id uuid not null unique,
-  to_email text not null check (char_length(to_email) between 1 and 320),
+  -- One address: a list, a display name or a line break would add recipients or headers.
+  to_email text not null check (char_length(to_email) between 1 and 320)
+    constraint outbox_to_email_shape
+      check (to_email ~ '^[^@[:space:][:cntrl:],;<>"()]+@[^@[:space:][:cntrl:],;<>"()]+$'),
   body text not null check (char_length(body) between 1 and 4000),
   status text not null default 'queued' check (status in ('queued')),
   created_at timestamptz not null default now(),
@@ -124,7 +138,10 @@ create function public.decide_reply_draft(
   p_draft_id uuid,
   p_decision public.draft_status,
   p_final_body text default null,
-  p_decision_note text default null
+  p_decision_note text default null,
+  -- The address the approver was shown. The app always sends it: without it, a change to the
+  -- inquiry's address between reading the draft and approving it goes unnoticed.
+  p_expected_to_email text default null
 )
 returns public.draft_status
 language plpgsql
@@ -172,6 +189,10 @@ begin
   if p_decision = 'approved' then
     if inquiry.customer_email is null then
       raise exception 'inquiry has no email address' using errcode = '23514';
+    end if;
+    -- The inquiry is locked, so this is the address the reply is queued to.
+    if p_expected_to_email is not null and p_expected_to_email <> inquiry.customer_email then
+      raise exception 'recipient changed' using errcode = '23514';
     end if;
     approved_body := coalesce(nullif(btrim(p_final_body, blank), ''), draft.body);
   elsif p_decision = 'rejected' then
@@ -345,9 +366,9 @@ revoke all on function
   from public, anon, authenticated;
 
 -- A decision is made by a signed-in person, so not even the service role may call this.
-revoke all on function public.decide_reply_draft(uuid, public.draft_status, text, text)
+revoke all on function public.decide_reply_draft(uuid, public.draft_status, text, text, text)
   from public, anon, authenticated, service_role;
-grant execute on function public.decide_reply_draft(uuid, public.draft_status, text, text)
+grant execute on function public.decide_reply_draft(uuid, public.draft_status, text, text, text)
   to authenticated;
 
 -- "create or replace" keeps the grants of the replaced function; stated again all the same.
@@ -374,3 +395,70 @@ create policy "Admins and managers can read the outbox of their company"
     company_id in (select private.company_ids_with_role(
       array['admin', 'manager']::public.member_role[]))
   );
+
+-- Changes to public.inquiries (20261224085807_tenancy.sql)
+
+-- The same shape as in the outbox, so that an address that cannot be queued is not stored. The
+-- webhook and the app already accept single addresses only.
+alter table public.inquiries
+  add constraint inquiries_customer_email_shape
+  check (customer_email ~ '^[^@[:space:][:cntrl:],;<>"()]+@[^@[:space:][:cntrl:],;<>"()]+$');
+
+-- A decision is a record. Deleting its inquiry would take the draft and the outbox row with it,
+-- so such an inquiry stays: the delete finds no row. The owner, and the cascade from a company,
+-- are not bound by this.
+create function private.inquiry_has_decision(p_inquiry_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  -- Through the inquiry, for the company column that the drafts index starts with.
+  select exists (
+    select 1
+    from public.inquiries i
+    join public.reply_drafts d on d.company_id = i.company_id and d.inquiry_id = i.id
+    where i.id = p_inquiry_id and d.status <> 'pending'
+  )
+$$;
+
+revoke all on function private.inquiry_has_decision(uuid) from public, anon, authenticated;
+grant execute on function private.inquiry_has_decision(uuid) to authenticated;
+
+drop policy "Admins and managers can delete inquiries of their company" on public.inquiries;
+create policy "Admins and managers can delete undecided inquiries"
+  on public.inquiries for delete to authenticated
+  using (
+    company_id in (select private.company_ids_with_role(
+      array['admin', 'manager']::public.member_role[]))
+    and not private.inquiry_has_decision(id)
+  );
+
+-- The policy alone leaves two ways through: the service role bypasses row-level security, and a
+-- delete that waits for an approval in flight still judges the policy by what it saw before it
+-- waited. This trigger runs once the row is locked, with that decision visible, and skips the row.
+create function private.keep_decided_inquiry()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  -- "role" is the API role of the request, also inside this function; for the owner it is "none".
+  -- With the company gone this is its cascade, which must not be stopped halfway.
+  if current_setting('role') in ('anon', 'authenticated', 'service_role')
+    and private.inquiry_has_decision(old.id)
+    and exists (select 1 from public.companies c where c.id = old.company_id)
+  then
+    return null;
+  end if;
+  return old;
+end
+$$;
+
+revoke all on function private.keep_decided_inquiry() from public, anon, authenticated;
+
+create trigger inquiries_keep_decided
+  before delete on public.inquiries
+  for each row execute function private.keep_decided_inquiry();

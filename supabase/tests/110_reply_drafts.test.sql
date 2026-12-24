@@ -1,7 +1,8 @@
 -- Reply drafts: who reads them and the outbox, how a draft is decided (pending to approved or
--- rejected, once), what can never be rewritten afterwards, and who can create one.
+-- rejected, once), what can never be rewritten or deleted afterwards, who can create one, and
+-- what an address has to look like to receive a reply.
 begin;
-select plan(301);
+select plan(426);
 select tests.create_fixture();
 
 -- The tables and the functions
@@ -25,13 +26,13 @@ select col_is_unique('public'::name, 'outbox'::name, 'draft_id'::name,
   'a draft reaches the outbox at most once');
 
 select has_function('public', 'decide_reply_draft',
-  array['uuid', 'public.draft_status', 'text', 'text'],
-  'public.decide_reply_draft(uuid, draft_status, text, text) exists');
+  array['uuid', 'public.draft_status', 'text', 'text', 'text'],
+  'public.decide_reply_draft(uuid, draft_status, text, text, text) exists');
 
 create temp view decide_function as
 select * from pg_proc
 where oid = to_regprocedure(
-  'public.decide_reply_draft(uuid,public.draft_status,text,text)');
+  'public.decide_reply_draft(uuid,public.draft_status,text,text,text)');
 
 select is((select prorettype::regtype::text from decide_function), 'draft_status',
   'it returns the status the draft now has');
@@ -88,10 +89,11 @@ create function pg_temp.decide(
   draft uuid,
   decision text default 'approved',
   final_body text default null,
-  note text default null
+  note text default null,
+  expected_to text default null
 ) returns text language sql as $$
-  select format('select public.decide_reply_draft(%L, %L, %L, %L)',
-    draft, decision, final_body, note)
+  select format('select public.decide_reply_draft(%L, %L, %L, %L, %L)',
+    draft, decision, final_body, note, expected_to)
 $$;
 
 -- The sqlstate and message of the error `statement` raises for `label`.
@@ -381,16 +383,81 @@ select is(
     pg_temp.decide(pg_temp.draft('long body'), 'approved', 'Shorter.')),
   '{approved}', 'it can be approved with a shorter edit');
 
--- The address is the one the inquiry has when the decision is made.
-insert into draft values ('moved', pg_temp.new_draft());
-update public.inquiries set customer_email = 'new.address@example.com'
-where id = (pg_temp.inquiry_of(pg_temp.draft('moved'))).id;
+-- The approver's address is pinned: whoever may edit the inquiry, a dispatcher included, can
+-- change it between the moment the draft is read and the moment it is approved.
+insert into draft
+select k, pg_temp.new_draft()
+from unnest(array['pinned', 'moved', 'unpinned', 'moved and rejected']) k;
 select is(
-  tests.read_as('a_manager', pg_temp.decide(pg_temp.draft('moved'))), '{approved}',
-  'a draft is approved after the address of the inquiry changed');
+  tests.read_as('a_manager', pg_temp.decide(pg_temp.draft('pinned'),
+    expected_to => 'robin.sample@example.com')),
+  '{approved}', 'an approval that names the address of the inquiry goes through');
 select is(
-  (select to_email from public.outbox where draft_id = pg_temp.draft('moved')),
-  'new.address@example.com', 'the outbox gets the address as it is at the decision');
+  (select to_email from public.outbox where draft_id = pg_temp.draft('pinned')),
+  'robin.sample@example.com', 'and is queued to that address');
+
+select is(
+  tests.effect('a_dispatcher',
+    format('update public.inquiries set customer_email = %L where id = %L',
+      'other.person@example.com', (pg_temp.inquiry_of(pg_temp.draft(k))).id),
+    format('select customer_email from public.inquiries where id = %L',
+      (pg_temp.inquiry_of(pg_temp.draft(k))).id)),
+  'other.person@example.com',
+  'a dispatcher changes the address of the inquiry (' || k || ')')
+from unnest(array['moved', 'unpinned', 'moved and rejected']) k;
+
+create temp table before_moved as select pg_temp.written() as rows;
+select is(
+  pg_temp.failure('a_manager',
+    pg_temp.decide(pg_temp.draft('moved'), expected_to => v.address)),
+  '23514 recipient changed',
+  'an approval that names ' || v.label || ' is refused')
+from (values
+  ('the address the inquiry had before', 'robin.sample@example.com'),
+  ('the new address in another case', 'Other.Person@example.com'),
+  ('the new address with a space after it', 'other.person@example.com '),
+  ('no characters', '')
+) v(label, address);
+select is(pg_temp.written(), (select rows from before_moved),
+  'the refusal writes nothing');
+select is(pg_temp.status_of(pg_temp.draft('moved')), 'pending', 'the draft stays pending');
+select is(
+  (select count(*)::int from public.outbox where draft_id = pg_temp.draft('moved')), 0,
+  'and nothing is queued for it');
+select is(
+  pg_temp.failure('a_manager',
+    pg_temp.decide(pg_temp.draft('no email'), expected_to => 'robin.sample@example.com')),
+  '23514 draft is already decided', 'a decided draft says so before anything about addresses');
+insert into draft values ('no email, pinned', pg_temp.new_draft(email => null));
+select is(
+  pg_temp.failure('a_manager', pg_temp.decide(pg_temp.draft('no email, pinned'),
+    expected_to => 'robin.sample@example.com')),
+  '23514 inquiry has no email address',
+  'an address that has since been removed is reported as missing');
+
+select is(
+  tests.read_as('a_manager', pg_temp.decide(pg_temp.draft('unpinned'))), '{approved}',
+  'without an expected address the draft is approved');
+select is(
+  (select to_email from public.outbox where draft_id = pg_temp.draft('unpinned')),
+  'other.person@example.com', 'and goes to the address the inquiry has at that moment');
+select is(
+  tests.read_as('a_manager', pg_temp.decide(pg_temp.draft('moved and rejected'), 'rejected',
+    note => 'Wrong person.', expected_to => 'robin.sample@example.com')),
+  '{rejected}', 'a rejection ignores the expected address');
+
+-- An edit is trimmed at both ends (spaces, tabs and line breaks); the text inside is unchanged.
+insert into draft values ('crlf', pg_temp.new_draft(body => 'As drafted.'));
+select is(
+  tests.read_as('a_manager', pg_temp.decide(pg_temp.draft('crlf'), 'approved',
+    E'  \r\n\tHello,\r\n\r\n  See you  on Friday.\r\n Bye. \r\n  ')),
+  '{approved}', 'an edit with spaces and CRLF line breaks is approved');
+select results_eq(
+  $$ select r.final_body, o.body from public.reply_drafts r
+     join public.outbox o on o.draft_id = r.id where r.id = pg_temp.draft('crlf') $$,
+  $$ values (E'Hello,\r\n\r\n  See you  on Friday.\r\n Bye.',
+       E'Hello,\r\n\r\n  See you  on Friday.\r\n Bye.') $$,
+  'the draft and the outbox hold the edit trimmed at both ends, CRLF and spaces inside kept');
 
 select is(
   tests.read_as('b_manager', pg_temp.decide(pg_temp.draft('b guarded'))), '{approved}',
@@ -536,9 +603,32 @@ select throws_ok(
 from unnest(array['open', 'as drafted', 'rejected']) k;
 
 delete from draft where key = 'open';
+
+-- The outbox of a decision: queueing a rejected draft, redirecting and removing a queued reply.
+create temp table outbox_probe (verb text primary key, statement text not null);
+insert into outbox_probe values
+  ('queue a rejected draft in the outbox', format(
+    'insert into public.outbox (company_id, draft_id, to_email, body)
+     values (%L, %L, %L, %L)',
+    tests.company('a'), pg_temp.draft('rejected'), 'other.person@example.com', 'By hand')),
+  ('redirect a queued reply', format(
+    'update public.outbox set to_email = %L, body = %L where draft_id = %L',
+    'other.person@example.com', 'By hand', pg_temp.draft('as drafted'))),
+  ('delete a queued reply', format(
+    'delete from public.outbox where draft_id = %L', pg_temp.draft('as drafted')));
+create temp table outbox_before as select tests.snapshot('public.outbox') as rows;
+select isnt_empty(
+  format('select 1 from public.outbox where draft_id = %L', pg_temp.draft('as drafted')),
+  'there is a queued reply to aim at');
 select is(
-  (select tests.snapshot('public.outbox')), (select rows -> 1 from history),
-  'the outbox is as it was before those attempts');
+  tests.attempt(w, p.statement, 'public.outbox'), '42501 unchanged',
+  tests.who(w) || ' cannot ' || p.verb)
+from (select 'anon' union all select tests.signed_in()) who(w), outbox_probe p;
+select is(
+  pg_temp.as_server(p.statement), 'error 42501', 'the service role cannot ' || p.verb)
+from outbox_probe p;
+select is(tests.snapshot('public.outbox'), (select rows from outbox_before),
+  'the outbox is unchanged after those attempts');
 
 -- One pending draft per inquiry
 insert into draft values ('one', pg_temp.new_draft());
@@ -676,6 +766,161 @@ select matches(
   private.sample_reply('plumbing', E'  \n ', 'Test Company A'), '^Hello there,',
   'a blank name still gives a text');
 
+-- One address only: a list, a display name or a line break would add recipients or headers.
+create temp table address (label text primary key, value text not null, valid boolean not null);
+insert into address values
+  ('an ampersand', 'a&b@example.com', true),
+  ('a punycode domain', 'user@xn--e1afmkfd.xn--p1ai', true),
+  ('a percent sign', 'a%b@example.com', true),
+  ('a domain without a dot', 'a@b', true),
+  ('every other character a local part allows',
+   $$o'brien+tag_1.x!#$*/=?^`{|}~-@mail.example.com$$, true),
+  ('a list with a comma', 'a@example.com,b@example.com', false),
+  ('a list with a semicolon', 'a@example.com;b@example.com', false),
+  ('a trailing comma', 'a@example.com,', false),
+  ('angle brackets', '<a@example.com>', false),
+  ('a quoted local part', '"a"@example.com', false),
+  ('a comment in parentheses', 'a(b)@example.com', false),
+  ('a space', 'a b@example.com', false),
+  ('a leading space', ' a@example.com', false),
+  ('a trailing line break', E'a@example.com\n', false),
+  ('a header after a line break', E'a@example.com\r\nBcc: b@example.com', false),
+  ('a tab', E'a\t@example.com', false),
+  ('a control character', E'a\x01@example.com', false),
+  ('a delete character', E'a\x7f@example.com', false),
+  ('two at signs', 'a@b@example.com', false),
+  ('nothing before the at sign', '@example.com', false),
+  ('nothing after the at sign', 'a@', false),
+  ('no at sign', 'a.example.com', false);
+
+create function pg_temp.insert_inquiry(email text) returns text language sql as $$
+  select format(
+    'insert into public.inquiries (company_id, source, service_type, customer_name,
+       customer_email, message)
+     values (%L, %L, %L, %L, %L, %L)',
+    tests.company('a'), 'phone', 'other', 'Robin Sample', email, 'Please call back.')
+$$;
+
+select is(
+  pg_temp.failure('a_manager', pg_temp.insert_inquiry(value)), 'no error',
+  'an inquiry may have an address with ' || label)
+from address where valid;
+select is(
+  pg_temp.failure('a_manager', pg_temp.insert_inquiry(value)),
+  '23514 new row for relation "inquiries" violates check constraint '
+    || '"inquiries_customer_email_shape"',
+  'an inquiry may not have an address with ' || label)
+from address where not valid;
+insert into draft values ('shape', pg_temp.new_draft());
+select is(
+  pg_temp.failure('a_dispatcher', format(
+    'update public.inquiries set customer_email = %L where id = %L',
+    'robin.sample@example.com,other.person@example.com',
+    (pg_temp.inquiry_of(pg_temp.draft('shape'))).id)),
+  '23514 new row for relation "inquiries" violates check constraint '
+    || '"inquiries_customer_email_shape"',
+  'a second address cannot be added to an inquiry by editing it');
+select throws_ok(
+  format('insert into public.outbox (company_id, draft_id, to_email, body)
+          values (%L, %L, %L, %L)',
+    tests.company('a'), pg_temp.draft('shape'), value, 'Hello'),
+  '23514',
+  'new row for relation "outbox" violates check constraint "outbox_to_email_shape"',
+  'the outbox may not have an address with ' || label)
+from address where not valid;
+
+-- A decision outlives deletes: an inquiry with a decided draft cannot be deleted through the API.
+select has_function('private', 'inquiry_has_decision', array['uuid'],
+  'private.inquiry_has_decision(uuid) exists');
+select ok(
+  has_function_privilege('authenticated',
+    to_regprocedure('private.inquiry_has_decision(uuid)'), 'execute'),
+  'the authenticated role may execute it, because the delete policy calls it');
+select ok(
+  not has_function_privilege(r,
+    to_regprocedure('private.inquiry_has_decision(uuid)'), 'execute'),
+  'the ' || r || ' role may not execute private.inquiry_has_decision')
+from unnest(array['anon', 'service_role']) r;
+
+-- How many inquiries `label` deletes by asking for this one, or 'error <sqlstate>'.
+create function pg_temp.delete_inquiry(label text, inquiry uuid) returns text
+language plpgsql as $$
+declare
+  deleted int;
+  result text;
+begin
+  if label = 'anon' then
+    perform tests.login_anon();
+  elsif label = 'service_role' then
+    set local role service_role;
+  else
+    perform tests.login_as(label);
+  end if;
+  begin
+    execute 'delete from public.inquiries where id = $1' using inquiry;
+    get diagnostics deleted = row_count;
+    result := deleted::text;
+  exception when others then
+    result := 'error ' || sqlstate;
+  end;
+  -- Not tests.logout(): the service role has no access to that schema.
+  reset role;
+  perform set_config('request.jwt.claims', '', true);
+  return result;
+end $$;
+
+insert into draft
+select k, pg_temp.new_draft()
+from unnest(array['keep approved', 'keep rejected', 'keep and pending', 'pending for manager',
+  'pending for admin']) k;
+select is(
+  tests.read_as('a_manager', pg_temp.decide(pg_temp.draft('keep approved'))), '{approved}',
+  'a draft is approved');
+select is(
+  tests.read_as('a_manager',
+    pg_temp.decide(pg_temp.draft(k), 'rejected', note => 'Not this one.')),
+  '{rejected}', 'a draft is rejected (' || k || ')')
+from unnest(array['keep rejected', 'keep and pending']) k;
+insert into public.reply_drafts (company_id, inquiry_id, origin, body)
+select tests.company('a'), (pg_temp.inquiry_of(pg_temp.draft('keep and pending'))).id,
+  'fixture', 'A newer draft.';
+
+create temp table inquiry_of_draft as
+select key, (pg_temp.inquiry_of(id)).id as id from draft where key like any
+  (array['keep %', 'pending for %']);
+create temp table before_delete as select pg_temp.written() as rows;
+
+select is(
+  pg_temp.delete_inquiry(w, i.id), '0',
+  case w when 'service_role' then 'the service role' else tests.who(w) end
+    || ' deletes nothing when asking for the inquiry "' || i.key || '"')
+from unnest(array['a_admin', 'a_manager', 'a_dispatcher', 'service_role']) w,
+  inquiry_of_draft i
+where i.key like 'keep %';
+select is(
+  pg_temp.delete_inquiry('anon', i.id), 'error 42501',
+  tests.who('anon') || ' cannot delete an inquiry with a decided draft')
+from inquiry_of_draft i where i.key = 'keep approved';
+select is(pg_temp.written(), (select rows from before_delete),
+  'inquiries, drafts and outbox rows are all still there');
+
+select is(
+  pg_temp.delete_inquiry(v.who, i.id), '1',
+  tests.who(v.who) || ' can still delete an inquiry whose draft is pending')
+from (values ('a_manager', 'pending for manager'), ('a_admin', 'pending for admin')) v(who, key)
+join inquiry_of_draft i on i.key = v.key;
+select is(
+  (select count(*)::int from public.reply_drafts r
+   join inquiry_of_draft i on i.id = r.inquiry_id and i.key like 'pending for %'),
+  0, 'its pending draft goes with it');
+insert into bare_inquiry (n) values (4);
+insert into public.inquiries
+  (id, company_id, source, service_type, customer_name, message)
+values (pg_temp.bare(4), tests.company('a'), 'phone', 'other', 'Robin Sample', 'Call back.');
+select is(
+  pg_temp.delete_inquiry('a_manager', pg_temp.bare(4)), '1',
+  'an inquiry without any draft is deleted as before');
+
 -- Removing the member who decided
 select is(
   tests.effect('a_admin',
@@ -693,16 +938,17 @@ select throws_ok(
     tests.uid('a_admin'), pg_temp.draft('as drafted')),
   '23514', 'draft is already decided', 'nobody can then be put in their place');
 
--- Removing an inquiry or a company
+-- Removing an inquiry or a company. The owner, as a reset of the demo data does, can still
+-- remove a decided inquiry, and its drafts and outbox rows go with it.
+select lives_ok(
+  format('delete from public.inquiries where id = %L',
+    (pg_temp.inquiry_of(pg_temp.draft('edited'))).id),
+  'the owner can delete an inquiry with an approved draft');
 select is(
-  tests.effect('a_admin',
-    format('delete from public.inquiries where id = %L',
-      (pg_temp.inquiry_of(pg_temp.draft('edited'))).id),
-    format(
-      'select (select count(*) from public.reply_drafts where id = %1$L) || %2$L
-         || (select count(*) from public.outbox where draft_id = %1$L)',
-      pg_temp.draft('edited'), ' ')),
-  '0 0', 'deleting an inquiry removes its drafts and their outbox rows');
+  (select format('%s %s',
+     (select count(*) from public.reply_drafts where id = pg_temp.draft('edited')),
+     (select count(*) from public.outbox where draft_id = pg_temp.draft('edited')))),
+  '0 0', 'that removes its drafts and their outbox rows');
 select lives_ok(
   format('delete from public.companies where id = %L', tests.company('a')),
   'a company with decided drafts can be deleted');
@@ -714,6 +960,15 @@ select is(
 select isnt_empty(
   format('select 1 from public.outbox where company_id = %L', tests.company('b')),
   'the outbox of the other company stays');
+select is(
+  pg_temp.as_server(format('delete from public.companies where id = %L', tests.company('b'))),
+  'done', 'the service role can delete a company with decided drafts');
+select is(
+  (select format('%s %s %s',
+     (select count(*) from public.inquiries where company_id = tests.company('b')),
+     (select count(*) from public.reply_drafts where company_id = tests.company('b')),
+     (select count(*) from public.outbox where company_id = tests.company('b')))),
+  '0 0 0', 'and no inquiry, draft or outbox row of it is left behind');
 
 select * from finish();
 rollback;
