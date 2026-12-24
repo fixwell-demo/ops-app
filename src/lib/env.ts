@@ -23,7 +23,8 @@ function report(name: string, problem: 'malformed' | 'missing'): void {
   const reported = (globals[REPORTED] ??= new Set());
   if (reported.has(name)) return;
   reported.add(name);
-  console.error(`Environment variable ${name} is ${problem}: running as not configured`);
+  const effect = name === 'HUB_ORIGIN' ? 'using the default' : 'running as not configured';
+  console.error(`Environment variable ${name} is ${problem}: ${effect}`);
 }
 
 /** Null when a value is missing or unusable. The app then serves what needs no database. */
@@ -38,6 +39,17 @@ export function supabaseConfig(): SupabaseConfig | null {
     return null;
   }
   return url && publishableKey ? { url, publishableKey } : null;
+}
+
+const DEFAULT_HUB_ORIGIN = 'https://fixwelldemo.com';
+
+/** The one other origin that may read the public run log. */
+export function hubOrigin(): string {
+  const value = process.env.HUB_ORIGIN;
+  if (!value) return DEFAULT_HUB_ORIGIN;
+  if (urlSchema.safeParse(value).success) return new URL(value).origin;
+  report('HUB_ORIGIN', 'malformed');
+  return DEFAULT_HUB_ORIGIN;
 }
 
 /** For code that is only reached with a signed-in user, so with a configured server. */

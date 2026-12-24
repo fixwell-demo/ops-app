@@ -8,6 +8,8 @@
 !src
 !public
 !deploy/strip-internal-headers.cjs
+!scripts/reset-demo.mjs
+!scripts/seed-job-files.mjs
 
 **/.env*
 **/*.local.md

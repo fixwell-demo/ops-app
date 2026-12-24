@@ -103,12 +103,12 @@ select has_index('public'::name, 'inbound_events'::name,
   'inbound_events_company_id_received_at_idx'::name,
   'the delivery log of a company has an index on company and time');
 select has_function('public', 'ingest_inquiry_event',
-  array['text', 'uuid', 'text', 'text', 'jsonb', 'jsonb'],
-  'public.ingest_inquiry_event(text, uuid, text, text, jsonb, jsonb) exists');
+  array['text', 'uuid', 'text', 'text', 'jsonb', 'jsonb', 'integer'],
+  'public.ingest_inquiry_event(text, uuid, text, text, jsonb, jsonb, integer) exists');
 
 create temp view ingest as
 select * from pg_proc
-where oid = to_regprocedure('public.ingest_inquiry_event(text,uuid,text,text,jsonb,jsonb)');
+where oid = to_regprocedure('public.ingest_inquiry_event(text,uuid,text,text,jsonb,jsonb,integer)');
 
 select is((select prosecdef from ingest), true,
   'it runs with the rights of its owner (security definer)');

@@ -37,6 +37,20 @@ export type Database = {
                   Relationships: [
                     
                   ]
+                },"demo_runs": {
+                  Row: {
+                    "at": string,"duration_ms": number,"id": number,"input": string,"output": string,"result": string,"skill": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "at"?: string,"duration_ms": number,"id"?: never,"input": string,"output": string,"result": string,"skill": string
+                  }
+                  Update: {
+                    "at"?: string,"duration_ms"?: number,"id"?: never,"input"?: string,"output"?: string,"result"?: string,"skill"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
                 },"inbound_events": {
                   Row: {
                     "company_id": string,"id": string,"inquiry_id": string | null,"received_at": string,"source": string,"summary": NonNullable<Json>,"type": string
@@ -231,10 +245,24 @@ isOneToOne: false
 "decide_reply_draft":
 { Args: { "p_decision": Database["public"]['Enums']["draft_status"],"p_decision_note"?: string,"p_draft_id": string,"p_expected_to_email"?: string,"p_final_body"?: string }; Returns: Database["public"]['Enums']["draft_status"]
                            },
+"demo_runs_for":
+{ Args: { "p_skill": string }; Returns: {
+              "at": string,"duration_ms": number,"input": string,"output": string,"result": string
+            }[]
+                           },
 "ingest_inquiry_event":
-{ Args: { "p_company_slug": string,"p_event_id": string,"p_inquiry": Json,"p_source": string,"p_summary": Json,"p_type": string }; Returns: {
+{ Args: { "p_company_slug": string,"p_duration_ms"?: number,"p_event_id": string,"p_inquiry": Json,"p_source": string,"p_summary": Json,"p_type": string }; Returns: {
               "duplicate": boolean,"inquiry_id": string
             }[]
+                           },
+"job_file_orphans":
+{ Args: Record<PropertyKey, never>; Returns: string[]
+                           },
+"reset_demo":
+{ Args: Record<PropertyKey, never>; Returns: Json
+                           },
+"run_isolation_check":
+{ Args: Record<PropertyKey, never>; Returns: Json
                            }
           }
           Enums: {

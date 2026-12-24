@@ -47,9 +47,14 @@ role (`admin`, `manager`, `dispatcher`, `technician`), never from data the user 
 The schema and policies are in `supabase/migrations/`. The pgTAP tests in
 `supabase/tests/` exercise every cell of this table for every role, from both
 companies, and check that a row cannot be moved or linked across companies, and that a
-company cannot lose its last admin. The seed (`supabase/seed.sql`) creates two fictional
-companies with demo users and data. The demo accounts share a published password, so a
+company cannot lose its last admin. The seed (`supabase/seed.sql`, which calls
+`private.seed_demo()`) creates two fictional companies with demo users and data. The demo accounts share a published password, so a
 trigger keeps their password, email and metadata as seeded whatever is sent to the Auth API.
+
+`/demo/rls` lets anyone check this without signing in: the server signs in as each demo
+manager, on a session of its own that the visitor's cookies play no part in, and the
+database counts under that manager's row-level security what the manager can read of its
+own company and of the other one. The result is cached for a minute.
 
 ## Signing in
 
@@ -130,6 +135,66 @@ Photos and PDFs attached to a job, kept in the private Storage bucket `job-files
 - Limits: 5 MB per file, 10 files per job, 60 per company until the nightly reset.
 - Migration: `supabase/migrations/20261224125045_job_files.sql`. Tests: `supabase/tests/120_job_files.test.sql`, `e2e/job-files.spec.ts` and `e2e/job-files-api.spec.ts`.
 
+## Run log
+
+`GET /demo/runs?skill=<slug>` returns the last 50 runs of a feature in the shape of
+`contracts/runs.schema.json`: when, what came in, what went out, how long, and `ok` or
+`error`. The database logs a run when:
+
+| Skill | A run is |
+|---|---|
+| `supabase-rls` | an isolation check |
+| `supabase-edge-functions` | a webhook delivery, a repeated one included |
+| `supabase-realtime` | a job change signalled to the board |
+| `supabase-auth-storage` | a file attached to a job |
+| `nextjs-supabase-app` | an inquiry created outside the webhook, or a job made from an inquiry |
+| `human-approval-queue` | a reply approved or rejected |
+
+- One statement is one run: a change of several rows logs their number.
+- At most 20 runs of each skill are logged a minute, so not every action shows up. The newest
+  200 of each skill are kept.
+- Every string is composed in the database from masked names, enum values, counts and
+  sizes, so nothing a person typed is repeated. A name is masked to at most two initials
+  (`T*** C***`).
+- The isolation check is counted inside the database, as the signed-in manager and under
+  that manager's row-level security; the app only shows the numbers. The database logs a
+  company's check at most once a minute.
+- No API role can read or write the table. It is written by database functions and
+  triggers and read through `demo_runs_for`, which the endpoint calls with the publishable
+  key and no session.
+- A browser on another origin may read it only from the hub (`HUB_ORIGIN`, default
+  `https://fixwelldemo.com`): `GET` and `OPTIONS`, without credentials. The app and the
+  browser keep an answer for 30 seconds, and an address is limited to 60 requests a minute.
+  When the log cannot be read the list is empty and the answer is not cached.
+
+## Nightly reset
+
+`scripts/reset-demo.mjs` puts the demo back to its fixtures, in this order:
+
+1. `reset_demo()` deletes all demo data and users and seeds them again, in one transaction
+   with a time limit of its own. A deadlock, a lock not had in time, that time limit or a
+   network error is tried again, up to three times;
+2. the objects of the `job-files` bucket that have no `job_files` row are removed through the
+   Storage API, until the database names none. A file attached meanwhile has its row and stays;
+3. the two sample files of each company are uploaded again.
+
+It needs `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_SECRET_KEY` in the
+environment. It prints one line with counts and timings and exits non-zero on any failure,
+a missing key included (the line names the variable). Without `SUPABASE_URL` there is no
+database to reset: it says so and exits 0. The run log is kept. The server runs it every
+night as `docker compose run --rm -T reset`, the only container that is given
+`SUPABASE_SECRET_KEY`.
+
+## Limits
+
+Anyone may sign in with the demo logins, so what they can pile up is capped, and all of it
+is cleared by the nightly reset.
+
+- A company holds at most 300 inquiries and 300 jobs. After that the forms say so, and the
+  webhook answers 503 so that the sender tries again later.
+- A job holds at most 10 files and a company 60, each a JPEG, PNG, WebP or PDF of at most
+  5 MB.
+
 ## Running it locally
 
 Prerequisites: Node 22 and Docker.
@@ -142,7 +207,8 @@ npm run seed:files    # uploads two sample job files per company
 npm run dev
 ```
 
-Then open http://localhost:3100. `npx supabase db reset` restores the seed data, and
+Then open http://localhost:3100. `npx supabase db reset` rebuilds the database and seeds it
+(`supabase/seed.sql` calls `private.seed_demo()`), and
 `npm run stack:stop` stops the stack.
 
 ## Tests
@@ -182,8 +248,10 @@ answer 503.
 
 `Dockerfile` builds a self-contained server on port 3000 that runs as an unprivileged user
 with a read-only root filesystem (it needs a tmpfs on `/tmp` and `/app/.next/cache`).
-`deploy/compose.yml` runs it on the server, where that project's `.env` file needs only
-`SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`; the Compose file sets the rest. A merge to `main` builds the image, pushes it to GHCR and deploys it.
+`deploy/compose.yml` runs it on the server, where that project's `.env` file holds
+`SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and, for the nightly reset only,
+`SUPABASE_SECRET_KEY` (the web container gets that one empty); the Compose file sets the
+rest. A merge to `main` builds the image, pushes it to GHCR and deploys it.
 
 ## Licence
 

@@ -13,6 +13,8 @@ import { verifySignature } from '../_shared/signature.ts';
 // A contract-valid event can pass 24 KB: a sender may escape an emoji as 12 bytes.
 const MAX_BODY_BYTES = 32 * 1024;
 const EVENT = 'inquiry.created';
+/** The longest time a run is logged with. */
+const MAX_DURATION_MS = 600_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Arguments of `public.ingest_inquiry_event`. */
@@ -23,6 +25,8 @@ export type IngestArgs = {
   p_source: string;
   p_inquiry: InquiryRow;
   p_summary: { name: string; email: string; service: string };
+  /** For the run log: the time from the start of handling to this call. */
+  p_duration_ms: number;
 };
 
 export type LogEntry = {
@@ -112,12 +116,14 @@ function databaseFailure({ code, message }: { code?: string; message?: string })
   if (code && (code.startsWith('22') || code === '23502' || code === '23514')) {
     return { ...invalid(), outcome: 'rejected_by_database', code };
   }
+  // The company is full until the nightly reset: the sender tries again later.
+  if (code === 'P0009') return { ...unavailable('company_limit'), code };
   // P0002 is INBOUND_COMPANY_SLUG naming no company: our fault, so the sender should retry.
   const outcome = code === 'P0002' ? 'unknown_company' : 'database_error';
   return { ...unavailable(outcome), code };
 }
 
-async function receive(request: Request, deps: HandlerDeps): Promise<Result> {
+async function receive(request: Request, deps: HandlerDeps, started: number): Promise<Result> {
   if (request.method !== 'POST') return fail(405, 'method_not_allowed');
 
   const { config, limiter } = deps;
@@ -166,6 +172,7 @@ async function receive(request: Request, deps: HandlerDeps): Promise<Result> {
       email: maskEmail(event.data.email),
       service: row.service_type,
     },
+    p_duration_ms: Math.min(Math.max(Math.round(deps.now() - started), 0), MAX_DURATION_MS),
   });
   if (error) return databaseFailure(error);
   const stored = data?.[0];
@@ -184,7 +191,9 @@ export function createHandler(deps: HandlerDeps): (request: Request) => Promise<
   return async (request) => {
     const started = deps.now();
     // An error's message may quote the request, so it is not logged.
-    const result = await receive(request, deps).catch(() => unavailable('unexpected_error'));
+    const result = await receive(request, deps, started).catch(() =>
+      unavailable('unexpected_error'),
+    );
     const delivery = request.headers.get('x-fixwell-delivery') ?? '';
     deps.log({
       delivery: UUID.test(delivery) ? delivery : undefined,

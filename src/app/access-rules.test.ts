@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   defaultExportAwaits,
   inlineServerDirectives,
+  runtimeExports,
   sourceFiles,
   unguardedExports,
 } from '@/test/source-rules';
@@ -15,8 +16,60 @@ const views = app.filter(({ path }) => /\/(page|layout|default)\.tsx$/.test(path
 const actionFiles = app.filter(({ path }) => path.endsWith('/actions.ts'));
 
 const ACTION_CHECKS = ['authorize', 'requireRole', 'requireSession'];
-// Signing out has to work without a valid session, to drop the cookie.
-const OPEN_ACTIONS: Record<string, string[]> = { 'app/(app)/actions.ts': ['signOut'] };
+// The actions anyone may call, by name: a file is never excepted as a whole.
+const PUBLIC_ACTIONS: Record<string, string[]> = {
+  // Signing out has to work without a valid session, to drop the cookie.
+  'app/(app)/actions.ts': ['signOut'],
+  'app/login/actions.ts': ['signIn'],
+  'app/demo/rls/actions.ts': ['runIsolationCheck'],
+};
+
+const isActionFile = (content: string) => /^'use server'/m.test(content);
+/** What a public action file exports and the list does not name, and the other way round. */
+const differsFromList = (path: string, content: string) => {
+  const listed = PUBLIC_ACTIONS[path] ?? [];
+  const found = runtimeExports(content);
+  return [
+    ...found.filter((name) => !listed.includes(name)),
+    ...listed.filter((name) => !found.includes(name)),
+  ];
+};
+
+// Outside (app) nothing asks for a session by itself, so each page, route and action file
+// there is public by design and says why here.
+const PUBLIC: Record<string, string> = {
+  'app/layout.tsx': 'the frame of every page: it reads nothing',
+  'app/page.tsx': 'the landing page: it reads nothing',
+  'app/login/page.tsx': 'where a visitor signs in',
+  'app/login/actions.ts': 'signing in; limited per visitor',
+  'app/api/health/route.ts': 'liveness for the server',
+  'app/demo/runs/route.ts': 'the masked run log the hub shows; rate limited',
+  'app/demo/rls/page.tsx': 'the isolation check is offered to anyone, without signing in',
+  'app/demo/rls/actions.ts':
+    'runs that check as the demo managers, on sessions of its own; cached and rate limited',
+};
+
+describe('everything outside the sign-in', () => {
+  it('is listed with the reason why it is public', () => {
+    const open = sourceFiles('app')
+      .filter(({ path }) => !path.startsWith('app/(app)/'))
+      .filter(
+        ({ path, content }) =>
+          /\/(page|layout|default|route)\.tsx?$/.test(path) || isActionFile(content),
+      )
+      .map(({ path }) => path);
+
+    expect(open.sort()).toEqual(Object.keys(PUBLIC).sort());
+  });
+
+  const openActionFiles = sourceFiles('app').filter(
+    ({ path, content }) => !path.startsWith('app/(app)/') && isActionFile(content),
+  );
+
+  it.each(openActionFiles)('$path exports the actions listed for it', ({ path, content }) => {
+    expect(differsFromList(path, content)).toEqual([]);
+  });
+});
 
 describe('every page and layout behind the sign-in', () => {
   it('is found', () => {
@@ -39,7 +92,7 @@ describe('every action behind the sign-in', () => {
   });
 
   it.each(actionFiles)('$path checks the caller in every export', ({ path, content }) => {
-    expect(unguardedExports(content, ACTION_CHECKS)).toEqual(OPEN_ACTIONS[path] ?? []);
+    expect(unguardedExports(content, ACTION_CHECKS)).toEqual(PUBLIC_ACTIONS[path] ?? []);
   });
 
   it('lives in a file the rule reads', () => {
@@ -89,6 +142,19 @@ describe('the rules notice what they are for', () => {
     expect(unguardedExports(content, ACTION_CHECKS)).toEqual([
       'open',
       'export const arrow = async () => {};',
+    ]);
+  });
+
+  it('a second export in a public action file', () => {
+    const path = 'app/login/actions.ts';
+    const listed = "'use server';\nexport async function signIn() {}";
+
+    expect(differsFromList(path, listed)).toEqual([]);
+    expect(differsFromList(path, `${listed}\nexport async function makeAdmin() {}`)).toEqual([
+      'makeAdmin',
+    ]);
+    expect(differsFromList(path, `${listed}\nexport { other } from './other';`)).toEqual([
+      "export { other } from './other';",
     ]);
   });
 

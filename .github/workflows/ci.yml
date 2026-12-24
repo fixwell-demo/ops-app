@@ -132,6 +132,14 @@ jobs:
             echo "/jobs answered $status, not 503: the proxy was skipped"
             exit 1
           fi
+      # The command of the `reset` service, before a database is connected.
+      - name: The nightly reset has nothing to do without Supabase settings
+        run: |
+          out=$(docker run --rm --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL \
+            --security-opt no-new-privileges:true --memory 256m ops-app:test \
+            node scripts/reset-demo.mjs)
+          echo "$out"
+          [ "$out" = 'nothing to reset: Supabase is not configured' ]
       - name: Test the container
         run: npx playwright test e2e/smoke.spec.ts e2e/not-configured.spec.ts
         env:

@@ -88,6 +88,8 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   next.headers.set('Content-Security-Policy', csp);
 
   const { pathname, search } = request.nextUrl;
+  // Nobody's session matters to the public run log, and a shared cache may keep its answer.
+  if (pathname === '/demo/runs') return next;
   // Without settings there is no session to check, and no action on these paths can work.
   if (!config) return isProtected(pathname) ? unavailable(csp, NOT_CONNECTED) : next;
 

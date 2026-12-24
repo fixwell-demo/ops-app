@@ -12,3 +12,7 @@ out/
 coverage/
 playwright-report/
 test-results/
+
+# Copied unchanged from the shared contracts: kept byte for byte.
+contracts/runs.schema.json
+contracts/showcase.schema.json

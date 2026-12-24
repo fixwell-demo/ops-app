@@ -225,3 +225,12 @@ describe('proxy matcher', () => {
     expect(matches(url)).toBe(false);
   });
 });
+
+describe('the public run log', () => {
+  // Its answer may be kept by a shared cache, so no session cookie may be written to it.
+  it('is served without looking at a session', async () => {
+    await run('/demo/runs?skill=supabase-rls');
+
+    expect(updateSession).not.toHaveBeenCalled();
+  });
+});
