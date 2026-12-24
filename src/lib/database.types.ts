@@ -53,14 +53,14 @@ export type Database = {
                   ]
                 },"deposits": {
                   Row: {
-                    "amount_minor": number,"company_id": string,"created_at": string,"currency": string,"fee_minor": number,"id": string,"job_id": string,"paid_at": string | null,"paid_out_at": string | null,"released_at": string | null,"released_by": string | null,"requested_by": string,"returned_at": string | null,"status": Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id": string | null,"stripe_payment_intent_id": string | null,"stripe_payout_id": string | null,"subcontractor_id": string,"updated_at": string
+                    "amount_minor": number,"company_id": string,"created_at": string,"currency": string,"fee_minor": number,"id": string,"job_id": string,"paid_at": string | null,"paid_out_at": string | null,"payout_epoch": number,"refunded_at": string | null,"released_at": string | null,"released_by": string | null,"requested_by": string,"returned_at": string | null,"status": Database["public"]['Enums']["deposit_status"],"stripe_account_id": string,"stripe_checkout_session_id": string | null,"stripe_payment_intent_id": string | null,"stripe_payout_id": string | null,"subcontractor_id": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "amount_minor": number,"company_id": string,"created_at"?: string,"currency": string,"fee_minor": number,"id"?: string,"job_id": string,"paid_at"?: string | null,"paid_out_at"?: string | null,"released_at"?: string | null,"released_by"?: string | null,"requested_by": string,"returned_at"?: string | null,"status"?: Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id"?: string | null,"stripe_payment_intent_id"?: string | null,"stripe_payout_id"?: string | null,"subcontractor_id": string,"updated_at"?: string
+                    "amount_minor": number,"company_id": string,"created_at"?: string,"currency": string,"fee_minor": number,"id"?: string,"job_id": string,"paid_at"?: string | null,"paid_out_at"?: string | null,"payout_epoch"?: number,"refunded_at"?: string | null,"released_at"?: string | null,"released_by"?: string | null,"requested_by": string,"returned_at"?: string | null,"status"?: Database["public"]['Enums']["deposit_status"],"stripe_account_id": string,"stripe_checkout_session_id"?: string | null,"stripe_payment_intent_id"?: string | null,"stripe_payout_id"?: string | null,"subcontractor_id": string,"updated_at"?: string
                   }
                   Update: {
-                    "amount_minor"?: number,"company_id"?: string,"created_at"?: string,"currency"?: string,"fee_minor"?: number,"id"?: string,"job_id"?: string,"paid_at"?: string | null,"paid_out_at"?: string | null,"released_at"?: string | null,"released_by"?: string | null,"requested_by"?: string,"returned_at"?: string | null,"status"?: Database["public"]['Enums']["deposit_status"],"stripe_checkout_session_id"?: string | null,"stripe_payment_intent_id"?: string | null,"stripe_payout_id"?: string | null,"subcontractor_id"?: string,"updated_at"?: string
+                    "amount_minor"?: number,"company_id"?: string,"created_at"?: string,"currency"?: string,"fee_minor"?: number,"id"?: string,"job_id"?: string,"paid_at"?: string | null,"paid_out_at"?: string | null,"payout_epoch"?: number,"refunded_at"?: string | null,"released_at"?: string | null,"released_by"?: string | null,"requested_by"?: string,"returned_at"?: string | null,"status"?: Database["public"]['Enums']["deposit_status"],"stripe_account_id"?: string,"stripe_checkout_session_id"?: string | null,"stripe_payment_intent_id"?: string | null,"stripe_payout_id"?: string | null,"subcontractor_id"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -209,14 +209,14 @@ isOneToOne: false
                   ]
                 },"outbound_events": {
                   Row: {
-                    "attempts": number,"company_id": string,"created_at": string,"delivered_at": string | null,"id": string,"last_error": string | null,"payload": NonNullable<Json>,"status": string,"type": string
+                    "attempts": number,"claimed_at": string | null,"company_id": string,"created_at": string,"delivered_at": string | null,"id": string,"last_error": string | null,"payload": NonNullable<Json>,"status": string,"type": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "attempts"?: number,"company_id": string,"created_at"?: string,"delivered_at"?: string | null,"id"?: string,"last_error"?: string | null,"payload": NonNullable<Json>,"status"?: string,"type": string
+                    "attempts"?: number,"claimed_at"?: string | null,"company_id": string,"created_at"?: string,"delivered_at"?: string | null,"id"?: string,"last_error"?: string | null,"payload": NonNullable<Json>,"status"?: string,"type": string
                   }
                   Update: {
-                    "attempts"?: number,"company_id"?: string,"created_at"?: string,"delivered_at"?: string | null,"id"?: string,"last_error"?: string | null,"payload"?: NonNullable<Json>,"status"?: string,"type"?: string
+                    "attempts"?: number,"claimed_at"?: string | null,"company_id"?: string,"created_at"?: string,"delivered_at"?: string | null,"id"?: string,"last_error"?: string | null,"payload"?: NonNullable<Json>,"status"?: string,"type"?: string
                   }
                   Relationships: [
                     {
@@ -287,14 +287,14 @@ isOneToOne: false
                   ]
                 },"stripe_events": {
                   Row: {
-                    "account": string | null,"id": string,"object_id": string | null,"outcome": string,"received_at": string,"type": string
+                    "account": string | null,"amount": number | null,"currency": string | null,"deposit_id": string | null,"id": string,"object_id": string | null,"outcome": string,"received_at": string,"type": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "account"?: string | null,"id": string,"object_id"?: string | null,"outcome": string,"received_at"?: string,"type": string
+                    "account"?: string | null,"amount"?: number | null,"currency"?: string | null,"deposit_id"?: string | null,"id": string,"object_id"?: string | null,"outcome": string,"received_at"?: string,"type": string
                   }
                   Update: {
-                    "account"?: string | null,"id"?: string,"object_id"?: string | null,"outcome"?: string,"received_at"?: string,"type"?: string
+                    "account"?: string | null,"amount"?: number | null,"currency"?: string | null,"deposit_id"?: string | null,"id"?: string,"object_id"?: string | null,"outcome"?: string,"received_at"?: string,"type"?: string
                   }
                   Relationships: [
                     
@@ -326,14 +326,12 @@ isOneToOne: false
           }
           Functions: {
             "apply_stripe_event":
-{ Args: { "p_account": string,"p_event_id": string,"p_object": Json,"p_type": string }; Returns: string
-                           },
-"attach_checkout_session":
-{ Args: { "p_deposit_id": string,"p_payment_intent_id"?: string,"p_session_id": string }; Returns: boolean
+{ Args: { "p_account": string,"p_event_id": string,"p_livemode": boolean,"p_object": Json,"p_type": string }; Returns: string
                            },
 "claim_outbound_events":
 { Args: { "p_limit"?: number }; Returns: {
               "attempts": number,
+"claimed_at": string | null,
 "company_id": string,
 "created_at": string,
 "delivered_at": string | null,
@@ -375,10 +373,10 @@ isOneToOne: false
 { Args: Record<PropertyKey, never>; Returns: string[]
                            },
 "release_deposit":
-{ Args: { "p_deposit_id": string,"p_payout_id": string }; Returns: boolean
+{ Args: { "p_deposit_id": string }; Returns: number
                            },
 "request_deposit":
-{ Args: { "p_amount_minor": number,"p_currency": string,"p_job_id": string,"p_subcontractor_id": string }; Returns: string
+{ Args: { "p_amount_minor": number,"p_job_id": string,"p_subcontractor_id": string }; Returns: string
                            },
 "reset_demo":
 { Args: Record<PropertyKey, never>; Returns: Json
@@ -391,7 +389,7 @@ isOneToOne: false
                            }
           }
           Enums: {
-            "deposit_status": "pending"|"paid"|"released"|"paid_out"|"expired"|"failed","draft_origin": "fixture"|"ai_desk","draft_status": "pending"|"approved"|"rejected","inquiry_source": "form"|"email"|"voice"|"phone","inquiry_status": "new"|"in_review"|"converted"|"closed","job_status": "scheduled"|"assigned"|"in_progress"|"done"|"cancelled","member_role": "admin"|"manager"|"dispatcher"|"technician","service_type": "plumbing"|"electrical"|"cleaning"|"appliance_repair"|"other"
+            "deposit_status": "pending"|"paid"|"released"|"paid_out"|"expired"|"failed"|"refunded","draft_origin": "fixture"|"ai_desk","draft_status": "pending"|"approved"|"rejected","inquiry_source": "form"|"email"|"voice"|"phone","inquiry_status": "new"|"in_review"|"converted"|"closed","job_status": "scheduled"|"assigned"|"in_progress"|"done"|"cancelled","member_role": "admin"|"manager"|"dispatcher"|"technician","service_type": "plumbing"|"electrical"|"cleaning"|"appliance_repair"|"other"
           }
           CompositeTypes: {
             [_ in never]: never
@@ -511,7 +509,7 @@ export const Constants = {
           }
         },"public": {
           Enums: {
-            "deposit_status": ["pending", "paid", "released", "paid_out", "expired", "failed"],"draft_origin": ["fixture", "ai_desk"],"draft_status": ["pending", "approved", "rejected"],"inquiry_source": ["form", "email", "voice", "phone"],"inquiry_status": ["new", "in_review", "converted", "closed"],"job_status": ["scheduled", "assigned", "in_progress", "done", "cancelled"],"member_role": ["admin", "manager", "dispatcher", "technician"],"service_type": ["plumbing", "electrical", "cleaning", "appliance_repair", "other"]
+            "deposit_status": ["pending", "paid", "released", "paid_out", "expired", "failed", "refunded"],"draft_origin": ["fixture", "ai_desk"],"draft_status": ["pending", "approved", "rejected"],"inquiry_source": ["form", "email", "voice", "phone"],"inquiry_status": ["new", "in_review", "converted", "closed"],"job_status": ["scheduled", "assigned", "in_progress", "done", "cancelled"],"member_role": ["admin", "manager", "dispatcher", "technician"],"service_type": ["plumbing", "electrical", "cleaning", "appliance_repair", "other"]
           }
         }
 } as const

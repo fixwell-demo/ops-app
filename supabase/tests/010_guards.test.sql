@@ -1,6 +1,6 @@
 -- Schema-wide rules, so that a table or view added later cannot silently skip them.
 begin;
-select plan(97);
+select plan(100);
 select tests.create_fixture();
 
 create function pg_temp.tables_without_rls() returns setof text language sql as $$
@@ -45,17 +45,16 @@ $$;
 --   holds a write grant on those tables; it answers only admins and managers of the company
 --   that owns the draft (110_reply_drafts).
 --   demo_runs_for: see definer_functions_for_anon.
---   request_deposit, attach_checkout_session, expire_deposit, release_deposit: they are the only
---   write path for the office on deposits, so no API role holds a write grant on that table;
---   each answers only admins and managers of the company of the job or deposit (160_deposits).
+--   request_deposit, expire_deposit, release_deposit: they are the only write path for the
+--   office on deposits, so no API role holds a write grant on that table; each answers only
+--   admins and managers of the company of the job or deposit (160_deposits).
 create function pg_temp.definer_functions_for_signed_in() returns setof text
 language sql as $$
   values ('public.decide_reply_draft(uuid,public.draft_status,text,text,text)'),
     ('public.demo_runs_for(text)'),
-    ('public.request_deposit(uuid,uuid,integer,text)'),
-    ('public.attach_checkout_session(uuid,text,text)'),
+    ('public.request_deposit(uuid,uuid,integer)'),
     ('public.expire_deposit(uuid)'),
-    ('public.release_deposit(uuid,text)')
+    ('public.release_deposit(uuid)')
 $$;
 
 -- Security definer functions that anonymous visitors may call, by signature.
@@ -91,7 +90,7 @@ create function pg_temp.functions_bypassing_rls() returns setof text language sq
         union all
         select 'public.job_file_orphans()'
         union all
-        select 'public.apply_stripe_event(text,text,text,jsonb)'
+        select 'public.apply_stripe_event(text,text,text,boolean,jsonb)'
         union all
         select 'public.set_subcontractor_account(uuid,text)'
         union all
@@ -287,13 +286,17 @@ select ok(not has_any_column_privilege('authenticated', 'public.job_files', 'upd
   'signed-in users cannot update even a single column of a file');
 
 -- Subcontractors, deposits and outbound events are written by database functions and the seed
--- alone. The record of the Stripe events is not reached through the API at all.
+-- alone. The record of the Stripe events and the connected accounts are not reached through the
+-- API at all.
 select table_privs_are('public', t, r, array['SELECT'],
   'the ' || r || ' role may only select ' || t)
 from unnest(array['subcontractors', 'deposits', 'outbound_events']) t,
      unnest(array['authenticated', 'service_role']) r;
 select table_privs_are('public', 'stripe_events', r, array[]::text[],
   'the ' || r || ' role holds nothing on stripe_events')
+from unnest(array['anon', 'authenticated', 'service_role']) r;
+select table_privs_are('private', 'connected_accounts', r, array[]::text[],
+  'the ' || r || ' role holds nothing on connected_accounts')
 from unnest(array['anon', 'authenticated', 'service_role']) r;
 
 select is_empty('select pg_temp.unrestricted_storage_policies()',
@@ -372,8 +375,9 @@ grant execute on function
   public.decide_reply_draft(uuid, public.draft_status, text, text, text) to anon;
 grant execute on function public.reset_demo() to authenticated;
 grant execute on function public.job_file_orphans() to authenticated;
-grant execute on function public.apply_stripe_event(text, text, text, jsonb) to authenticated;
-grant execute on function public.release_deposit(uuid, text) to anon;
+grant execute on function public.apply_stripe_event(text, text, text, boolean, jsonb)
+  to authenticated;
+grant execute on function public.release_deposit(uuid) to anon;
 create function private.guard_probe_private() returns int
   language sql security definer set search_path = '' as 'select 1';
 grant execute on function private.guard_probe_private() to authenticated;

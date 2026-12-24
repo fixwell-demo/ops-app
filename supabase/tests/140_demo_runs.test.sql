@@ -397,27 +397,26 @@ insert into public.subcontractors (id, company_id, name, service_type, stripe_ac
 values ('ffffffff-6666-4000-8000-000000000001', tests.company('a'), 'Alder Pipework',
   'plumbing', 'acct_fixtureA');
 
-create function pg_temp.stripe(event_id text, type text, session text) returns text
+-- An event about the Checkout Session of the deposit on a job, stamped as the server does it.
+create function pg_temp.stripe(event_id text, type text, job text) returns text
 language sql as $$
-  select format('select public.apply_stripe_event(%L, %L, null, %L)', event_id, type,
-    jsonb_build_object('id', session, 'payment_status', 'paid', 'amount_total', 15000,
-      'currency', 'eur'))
+  select format('select public.apply_stripe_event(%L, %L, null, false, %L)', event_id, type,
+    jsonb_build_object('id', 'cs_test_' || replace(job, '_', ''), 'payment_status', 'paid',
+      'amount_total', 15000, 'currency', 'eur', 'client_reference_id', d.id,
+      'metadata', jsonb_build_object('deposit_id', d.id)))
+  from public.deposits d where d.job_id = tests.job(job)
 $$;
 
-create function pg_temp.deposit_with_session(job text, session text) returns text
-language sql as $$
-  select format(
-    'select public.attach_checkout_session(
-       public.request_deposit(%L, %L, 15000, ''eur''), %L)',
-    tests.job(job), 'ffffffff-6666-4000-8000-000000000001', session)
+create function pg_temp.request(job text) returns text language sql as $$
+  select format('select public.request_deposit(%L, %L, 15000)',
+    tests.job(job), 'ffffffff-6666-4000-8000-000000000001')
 $$;
 
-select is(pg_temp.as_user('a_manager',
-    pg_temp.deposit_with_session('a_tech1', 'cs_test_fixture1')), 'ok',
-  'a manager requests a deposit and attaches its session');
-select is_empty('select * from pg_temp.log()', 'neither is a run');
+select is(pg_temp.as_user('a_manager', pg_temp.request('a_tech1')), 'ok',
+  'a manager requests a deposit');
+select is_empty('select * from pg_temp.log()', 'which is not a run');
 select is(pg_temp.as_server(
-    pg_temp.stripe('evt_fixture_1', 'checkout.session.completed', 'cs_test_fixture1')), '1',
+    pg_temp.stripe('evt_fixture_1', 'checkout.session.completed', 'a_tech1')), '1',
   'Stripe reports the payment');
 select results_eq('select * from pg_temp.log()',
   $$ values ('stripe-connect-payouts', 'checkout.session.completed, 150.00 EUR',
@@ -426,15 +425,14 @@ select results_eq('select * from pg_temp.log()',
 delete from public.demo_runs;
 
 select is(pg_temp.as_server(
-    pg_temp.stripe('evt_fixture_1', 'checkout.session.completed', 'cs_test_fixture1')), '1',
+    pg_temp.stripe('evt_fixture_1', 'checkout.session.completed', 'a_tech1')), '1',
   'the same event again');
 select is(pg_temp.as_server(
-    pg_temp.stripe('evt_fixture_2', 'charge.refunded', 'cs_test_fixture1')), '1',
+    pg_temp.stripe('evt_fixture_2', 'payout.created', 'a_tech1')), '1',
   'and an event of a type that is not handled');
 select is_empty('select * from pg_temp.log()', 'neither is a run');
 
-select is(pg_temp.as_user('a_manager',
-    pg_temp.deposit_with_session('a_tech2', 'cs_test_fixture2')), 'ok',
+select is(pg_temp.as_user('a_manager', pg_temp.request('a_tech2')), 'ok',
   'a second deposit waits for its payment');
 
 -- ---------------------------------------------------------------------------------------------
@@ -786,11 +784,11 @@ select pg_temp.forget_checks();
 select is(pg_temp.check_as('a_manager'), pg_temp.truth('a'),
   'the isolation check still answers');
 select is(pg_temp.as_server(
-    pg_temp.stripe('evt_fixture_3', 'checkout.session.completed', 'cs_test_fixture2')), '1',
+    pg_temp.stripe('evt_fixture_3', 'checkout.session.completed', 'a_tech2')), '1',
   'a Stripe event is still answered');
 select is(
   (select status::text from public.deposits
-   where stripe_checkout_session_id = 'cs_test_fixture2'), 'paid', 'and applied');
+   where stripe_checkout_session_id = 'cs_test_atech2'), 'paid', 'and applied');
 select is_empty('select * from pg_temp.log()', 'none of which was logged');
 
 reset client_min_messages;
@@ -981,20 +979,24 @@ select pg_temp.claim(1, 2);
 set local role authenticated;
 create temp table sweep_deposit as
 select public.request_deposit('11111111-2222-4000-8000-000000000003',
-  '11111111-6666-4000-8000-000000000001', 15000, 'eur') as id;
-select public.attach_checkout_session((select id from sweep_deposit), 'cs_test_fixtureSweep');
+  '11111111-6666-4000-8000-000000000001', 15000) as id;
+grant select on sweep_deposit to service_role;
 reset role;
 set local role service_role;
-select public.apply_stripe_event('evt_fixture_sweep1', 'checkout.session.completed', null,
-  '{"id": "cs_test_fixtureSweep", "payment_status": "paid", "amount_total": 15000,
-    "currency": "eur"}');
+select public.apply_stripe_event('evt_fixture_sweep1', 'checkout.session.completed', null, false,
+  jsonb_build_object('id', 'cs_test_fixtureSweep', 'payment_status', 'paid',
+    'amount_total', 15000, 'currency', 'eur', 'client_reference_id', id,
+    'metadata', jsonb_build_object('deposit_id', id)))
+from sweep_deposit;
 reset role;
 set local role authenticated;
-select public.release_deposit((select id from sweep_deposit), 'po_fixtureSweep');
+select public.release_deposit((select id from sweep_deposit));
 reset role;
 set local role service_role;
-select public.apply_stripe_event('evt_fixture_sweep2', 'payout.paid', 'acct_fixtureSweep',
-  '{"id": "po_fixtureSweep", "amount": 13500, "currency": "eur"}');
+select public.apply_stripe_event('evt_fixture_sweep2', 'payout.paid', 'acct_fixtureSweep', false,
+  jsonb_build_object('id', 'po_fixtureSweep', 'amount', 13500, 'currency', 'eur',
+    'metadata', jsonb_build_object('deposit_id', id, 'payout_epoch', '1')))
+from sweep_deposit;
 reset role;
 select set_config('request.jwt.claims', '{"role":"service_role"}', true);
 set local role service_role;
