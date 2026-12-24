@@ -297,3 +297,28 @@ describe('deleteInquiry of an inquiry with a decided reply', () => {
     },
   );
 });
+
+describe('a company at its demo limit', () => {
+  const LIMIT = {
+    ok: false,
+    error: 'This demo company has reached its limit. It is cleared with the nightly reset.',
+  };
+  const full = { error: { code: 'P0009', message: 'this company has reached its demo limit' } };
+
+  it('is told so when an inquiry is created', async () => {
+    supabase.respond('inquiries.insert', full);
+
+    expect(await createInquiry(null, formData(inquiry))).toEqual(LIMIT);
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it('is told so when an inquiry is made into a job', async () => {
+    supabase.respond('inquiries.select', { data: { id: ID } });
+    supabase.respondRpc('create_job_from_inquiry', full);
+
+    expect(await createJobFromInquiry(null, formData(job))).toEqual(LIMIT);
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+  });
+});

@@ -38,5 +38,6 @@ test('the isolation page offers no check and the run log is empty', async ({ pag
 
   const response = await request.get('/demo/runs?skill=supabase-rls');
   expect(response.status()).toBe(200);
+  expect(response.headers()['cache-control']).toBe('no-store');
   expect(await response.json()).toEqual({ skill: 'supabase-rls', runs: [] });
 });

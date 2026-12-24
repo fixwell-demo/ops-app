@@ -75,6 +75,7 @@ describe('runIsolationCheck', () => {
       { email: FIXWELL, password: 'northbay-demo-login' },
       { email: HARBOURLINE, password: 'northbay-demo-login' },
     ]);
+    // No argument: the database times nothing for the caller.
     expect(rpc.mock.calls).toEqual([
       [FIXWELL, 'run_isolation_check', undefined],
       [HARBOURLINE, 'run_isolation_check', undefined],
@@ -107,7 +108,7 @@ describe('runIsolationCheck', () => {
 
     const state = await run();
 
-    expect(state.ok && state.checks[0].result?.counts).toEqual(leak);
+    expect(state.ok && state.checks[0].result.counts).toEqual(leak);
   });
 
   it('serves everyone the same result for a minute', async () => {
@@ -131,28 +132,24 @@ describe('runIsolationCheck', () => {
     expect(states[2]).toEqual(states[0]);
   });
 
-  it('shows the held numbers when a company was checked within the minute', async () => {
+  // The database answers every time; it only logs less often.
+  it('has numbers again after the cache has run out, whenever the last check was', async () => {
     await run();
     later(60_000);
-    rpc.mockImplementation(async (email) =>
-      email === FIXWELL ? { data: null, error: { code: 'P0005' } } : { data: COUNTS, error: null },
-    );
 
     const state = await run();
 
-    expect(state.ok && state.checks.map((check) => check.result?.checkedAt)).toEqual([
-      '2026-12-24T10:00:00.000Z',
+    expect(state.ok && state.checks.map((check) => check.result.checkedAt)).toEqual([
+      '2026-12-24T10:01:00.000Z',
       '2026-12-24T10:01:00.000Z',
     ]);
-    expect(signOut).toHaveBeenCalledTimes(4);
   });
 
-  it('has no numbers to show for such a company when none are held', async () => {
+  it('treats P0005 like any other refusal', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     rpc.mockResolvedValue({ data: null, error: { code: 'P0005' } });
 
-    const state = await run();
-
-    expect(state.ok && state.checks.map((check) => check.result)).toEqual([null, null]);
+    expect((await run()).ok).toBe(false);
   });
 
   it.each<[string, () => void, string]>([

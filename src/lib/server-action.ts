@@ -12,6 +12,13 @@ export const FAILED: ActionResult = {
   error: 'Something went wrong. Please try again.',
 };
 
+/** The database holds a company to a number of inquiries and of jobs (P0009). */
+export const DEMO_LIMIT = 'P0009';
+export const AT_DEMO_LIMIT: ActionResult = {
+  ok: false,
+  error: 'This demo company has reached its limit. It is cleared with the nightly reset.',
+};
+
 export function invalid(fieldErrors: Record<string, string[] | undefined>): ActionResult {
   return {
     ok: false,

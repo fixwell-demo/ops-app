@@ -37,16 +37,31 @@ async function runsOf(request: APIRequestContext, skill: string): Promise<Run[]>
   return body.runs;
 }
 
-/**
- * Presses the button until numbers show. The database runs a company's check once a minute, so
- * right after an earlier run of this suite there may be none to show for up to that long.
- */
+/** Presses the button until numbers show: an address may press it 5 times a minute. */
 async function runCheck(page: Page): Promise<void> {
   await expect(async () => {
     await page.goto('/demo/rls');
     await page.getByRole('button', { name: 'Run the isolation check' }).click();
     await expect(page.getByRole('table')).toHaveCount(2, { timeout: 10_000 });
-  }).toPass({ timeout: 150_000, intervals: [15_000] });
+  }).toPass({ timeout: 90_000, intervals: [15_000] });
+}
+
+/**
+ * The runs of a skill, once there is one that passes. An answer is kept for 30 seconds, and
+ * only 20 runs of a skill are logged a minute, so this asks for any such run, not for one of
+ * this test's own.
+ */
+async function loggedRuns(
+  request: APIRequestContext,
+  skill: string,
+  passes: (run: Run) => boolean = () => true,
+): Promise<Run[]> {
+  let runs: Run[] = [];
+  await expect(async () => {
+    runs = await runsOf(request, skill);
+    expect(runs.some(passes), `a run of ${skill}`).toBe(true);
+  }).toPass({ timeout: 45_000, intervals: [5_000] });
+  return runs;
 }
 
 async function expectIsolated(page: Page): Promise<void> {
@@ -73,7 +88,7 @@ test('a visitor runs the check without signing in, and stays signed out', async 
   page,
   request,
 }) => {
-  test.setTimeout(200_000);
+  test.setTimeout(150_000);
   await page.goto('/demo/rls');
   await expectScreen(page, HEADING);
   await expect(page.getByText(/row-level security\s+decides/)).toBeVisible();
@@ -87,8 +102,7 @@ test('a visitor runs the check without signing in, and stays signed out', async 
   await page.goto('/inquiries');
   await expect(page).toHaveURL(/\/login/);
 
-  const runs = await runsOf(request, 'supabase-rls');
-  expect(runs.some((run) => run.result === 'ok')).toBe(true);
+  const runs = await loggedRuns(request, 'supabase-rls', (run) => run.result === 'ok');
   for (const run of runs) {
     for (const company of COMPANIES) {
       expect(`${run.input} ${run.output}`).not.toContain(company);
@@ -97,7 +111,7 @@ test('a visitor runs the check without signing in, and stays signed out', async 
 });
 
 test('a signed-in visitor stays signed in as themselves', async ({ page }) => {
-  test.setTimeout(200_000);
+  test.setTimeout(150_000);
   await signInAs(page, 'fixwell.dispatcher');
 
   await runCheck(page);
@@ -115,7 +129,8 @@ test('each feature logs its runs, with nothing a person typed in them', async ({
   jobs,
   marker,
 }) => {
-  test.setTimeout(200_000);
+  // Each skill may be waited for while a kept answer runs out.
+  test.setTimeout(400_000);
   await runCheck(page);
 
   const event = inquiryEvent(marker);
@@ -146,8 +161,7 @@ test('each feature logs its runs, with nothing a person typed in them', async ({
     'nextjs-supabase-app',
     'human-approval-queue',
   ]) {
-    const runs = await runsOf(request, skill);
-    expect(runs.length, skill).toBeGreaterThan(0);
+    const runs = await loggedRuns(request, skill);
     const text = JSON.stringify(runs);
     for (const value of typed) expect(text, skill).not.toContain(value);
   }

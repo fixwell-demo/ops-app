@@ -358,6 +358,21 @@ describe('database failures', () => {
     await expectResponse(await handler(await request()), 503, UNAVAILABLE);
   });
 
+  // The sender tries again later, after the nightly reset.
+  it('answers 503 and logs company_limit for a company at its demo limit', async () => {
+    const { handler, log } = setup({
+      ingest: async () => ({
+        data: null,
+        error: { code: 'P0009', message: 'this company has reached its demo limit' },
+      }),
+    });
+
+    await expectResponse(await handler(await request()), 503, UNAVAILABLE);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'company_limit', status: 503, code: 'P0009' }),
+    );
+  });
+
   it('logs an unknown company as such', async () => {
     const { handler, log } = setup({
       ingest: async () => ({ data: null, error: { code: 'P0002' } }),

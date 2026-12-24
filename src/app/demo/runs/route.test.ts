@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as route from './route';
 
 const { rpc, createAnonymousClient } = vi.hoisted(() => {
   const rpc = vi.fn();
@@ -17,7 +16,8 @@ const ROW = {
   result: 'ok',
 };
 
-// The limiter lives as long as the module, so every test comes from its own address.
+// The limiter and the cache live as long as the module: every test loads its own.
+let route: typeof import('./route');
 let address = 0;
 
 const call = (
@@ -33,13 +33,17 @@ const call = (
   );
 };
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.useFakeTimers({ now: new Date('2026-12-24T10:00:00Z') });
+  vi.resetModules();
   address += 1;
   rpc.mockReset().mockResolvedValue({ data: [ROW], error: null });
   createAnonymousClient.mockClear();
+  route = await import('./route');
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -125,6 +129,7 @@ describe('the run log', () => {
     const response = await call();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ skill: 'supabase-rls', runs: [] });
     expect(log.mock.calls).toEqual([[`Run log unavailable: ${code}`]]);
   });
@@ -137,6 +142,59 @@ describe('the run log', () => {
     expect(await (await call()).json()).toEqual({ skill: 'supabase-rls', runs: [] });
     expect(createAnonymousClient).not.toHaveBeenCalled();
     expect(log.mock.calls).toEqual([['Run log unavailable: not_configured']]);
+  });
+});
+
+describe('the cache', () => {
+  const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+  const runs = async (query?: string) => (await (await call(query)).json()).runs;
+
+  it('reads the database once in 30 seconds for a skill, whoever asks', async () => {
+    const first = await runs();
+    later(29_000);
+    address += 1;
+
+    expect(await runs()).toEqual(first);
+    expect(rpc).toHaveBeenCalledTimes(1);
+
+    later(1_000);
+    await runs();
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads once for callers that ask at the same time', async () => {
+    await Promise.all([call(), call(), call()]);
+
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads each skill on its own', async () => {
+    await call('?skill=supabase-rls');
+    await call('?skill=supabase-realtime');
+
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not keep a failed read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    rpc.mockResolvedValueOnce({ data: null, error: { code: '57014' } });
+
+    expect(await runs()).toEqual([]);
+    const response = await call();
+
+    expect(response.headers.get('cache-control')).toBe('public, max-age=30');
+    expect((await response.json()).runs).toHaveLength(1);
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds 50 skills, the oldest read again after that', async () => {
+    for (let i = 0; i <= 50; i++) await call(`?skill=skill-${i}`);
+    rpc.mockClear();
+
+    await call('?skill=skill-50');
+    expect(rpc).not.toHaveBeenCalled();
+    await call('?skill=skill-0');
+    expect(rpc).toHaveBeenCalledTimes(1);
   });
 });
 

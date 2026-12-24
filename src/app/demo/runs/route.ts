@@ -6,6 +6,7 @@ import { clientAddress } from '@/lib/client-address';
 import { hubOrigin, supabaseConfig } from '@/lib/env';
 import { createRateLimiter } from '@/lib/rate-limit';
 import { createAnonymousClient } from '@/lib/supabase/anonymous';
+import { createReadCache } from './cache';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,6 +30,9 @@ const rowsSchema = z.array(
 
 type Run = z.infer<typeof rowsSchema>[number];
 
+// The same answer for everyone, so that repeated calls cost the database nothing.
+const cache = createReadCache<Run[]>({ ttlMs: 30_000, maxKeys: 50, now: () => Date.now() });
+
 function corsHeaders(request: Request): Record<string, string> {
   const hub = hubOrigin();
   return {
@@ -44,11 +48,11 @@ function json(request: Request, body: unknown, status: number, headers: Record<s
   });
 }
 
-/** An empty list when the log cannot be read: the hub then says that there are no runs. */
-async function readRuns(skill: string): Promise<Run[]> {
-  const unavailable = (code: string): Run[] => {
+/** Null when the log cannot be read. */
+async function readRuns(skill: string): Promise<Run[] | null> {
+  const unavailable = (code: string): null => {
     console.error(`Run log unavailable: ${code}`);
-    return [];
+    return null;
   };
   const config = supabaseConfig();
   if (!config) return unavailable('not_configured');
@@ -81,8 +85,11 @@ export async function GET(request: Request): Promise<Response> {
     return json(request, { error: 'invalid_skill' }, 400, { 'Cache-Control': 'no-store' });
   }
 
-  return json(request, { skill: skill.data, runs: await readRuns(skill.data) }, 200, {
-    'Cache-Control': 'public, max-age=30',
+  // An empty list when the log cannot be read: the hub then says that there are no runs.
+  // Nobody is to keep that answer.
+  const runs = await cache.get(skill.data, () => readRuns(skill.data));
+  return json(request, { skill: skill.data, runs: runs ?? [] }, 200, {
+    'Cache-Control': runs ? 'public, max-age=30' : 'no-store',
   });
 }
 

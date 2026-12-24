@@ -150,29 +150,50 @@ Photos and PDFs attached to a job, kept in the private Storage bucket `job-files
 | `nextjs-supabase-app` | an inquiry created outside the webhook, or a job made from an inquiry |
 | `human-approval-queue` | a reply approved or rejected |
 
+- One statement is one run: a change of several rows logs their number.
+- At most 20 runs of each skill are logged a minute, so not every action shows up. The newest
+  200 of each skill are kept.
 - Every string is composed in the database from masked names, enum values, counts and
-  sizes, so nothing a person typed is repeated.
+  sizes, so nothing a person typed is repeated. A name is masked to at most two initials
+  (`T*** C***`).
+- The isolation check is counted inside the database, as the signed-in manager and under
+  that manager's row-level security; the app only shows the numbers. The database logs a
+  company's check at most once a minute.
 - No API role can read or write the table. It is written by database functions and
   triggers and read through `demo_runs_for`, which the endpoint calls with the publishable
-  key and no session. The newest 200 runs of each skill are kept.
+  key and no session.
 - A browser on another origin may read it only from the hub (`HUB_ORIGIN`, default
-  `https://fixwelldemo.com`): `GET` and `OPTIONS`, without credentials. It is cached for 30
-  seconds and limited to 60 requests a minute per address.
+  `https://fixwelldemo.com`): `GET` and `OPTIONS`, without credentials. The app and the
+  browser keep an answer for 30 seconds, and an address is limited to 60 requests a minute.
+  When the log cannot be read the list is empty and the answer is not cached.
 
 ## Nightly reset
 
 `scripts/reset-demo.mjs` puts the demo back to its fixtures, in this order:
 
-1. every object of the `job-files` bucket is removed through the Storage API (the database
-   refuses to reset while one is left);
-2. `reset_demo()` deletes all demo data and users and seeds them again, in one transaction;
-3. the bucket is looked at once more, for an upload that arrived meanwhile;
-4. the two sample files of each company are uploaded again.
+1. `reset_demo()` deletes all demo data and users and seeds them again, in one transaction
+   with a time limit of its own. A deadlock, a lock not had in time, that time limit or a
+   network error is tried again, up to three times;
+2. the objects of the `job-files` bucket that have no `job_files` row are removed through the
+   Storage API, until the database names none. A file attached meanwhile has its row and stays;
+3. the two sample files of each company are uploaded again.
 
-It prints one line with counts and timings and exits non-zero on any failure. The run log is
-kept. The server runs it every night as `docker compose run --rm -T reset`, the only
-container that is given `SUPABASE_SECRET_KEY`. Without a database configured it does nothing
-and exits 0.
+It needs `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_SECRET_KEY` in the
+environment. It prints one line with counts and timings and exits non-zero on any failure,
+a missing key included (the line names the variable). Without `SUPABASE_URL` there is no
+database to reset: it says so and exits 0. The run log is kept. The server runs it every
+night as `docker compose run --rm -T reset`, the only container that is given
+`SUPABASE_SECRET_KEY`.
+
+## Limits
+
+Anyone may sign in with the demo logins, so what they can pile up is capped, and all of it
+is cleared by the nightly reset.
+
+- A company holds at most 300 inquiries and 300 jobs. After that the forms say so, and the
+  webhook answers 503 so that the sender tries again later.
+- A job holds at most 10 files and a company 60, each a JPEG, PNG, WebP or PDF of at most
+  5 MB.
 
 ## Running it locally
 

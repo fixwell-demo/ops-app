@@ -25,22 +25,18 @@ export type Counts = z.infer<typeof resultSchema>;
 export type CompanyCheck = {
   company: string;
   otherCompany: string;
-  /** Null when the company was checked moments ago and this server does not hold the numbers. */
-  result: { counts: Counts; checkedAt: string } | null;
+  result: { counts: Counts; checkedAt: string };
 };
 
 export type CheckState = { ok: true; checks: CompanyCheck[] } | { ok: false; error: string };
 
 const CACHE_MS = 60_000;
-/** The database ran this company's check less than a minute ago. */
-const TOO_SOON = 'P0005';
 const SIGN_IN_KEY = 'isolation-check';
 
 const limiter = createRateLimiter({ limit: 5, windowMs: 60_000, now: () => Date.now() });
 
 /** The last run, whatever came of it: at most one is started a minute. */
 let cached: { until: number; state: Promise<CheckState> } | null = null;
-const held = new Map<string, NonNullable<CompanyCheck['result']>>();
 
 /** A step that failed, by its code alone: messages can quote what was sent. */
 class Failed extends Error {}
@@ -56,13 +52,10 @@ async function checkAs(config: SupabaseConfig, email: string): Promise<CompanyCh
 
   try {
     const { data, error } = await supabase.rpc('run_isolation_check');
-    if (error?.code === TOO_SOON) return held.get(email) ?? null;
     if (error) throw new Failed(`check ${error.code}`);
     const counts = resultSchema.safeParse(data);
     if (!counts.success) throw new Failed('bad_counts');
-    const result = { counts: counts.data, checkedAt: new Date().toISOString() };
-    held.set(email, result);
-    return result;
+    return { counts: counts.data, checkedAt: new Date().toISOString() };
   } finally {
     // This session only: the default would sign out every visitor using the same login.
     const { error } = await supabase.auth.signOut({ scope: 'local' });

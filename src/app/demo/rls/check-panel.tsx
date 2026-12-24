@@ -15,16 +15,6 @@ const ROWS: { key: keyof Counts['own']; label: string }[] = [
 const utc = (iso: string) => `${iso.slice(0, 19).replace('T', ' ')} UTC`;
 
 function Result({ company, otherCompany, result }: CompanyCheck) {
-  if (!result) {
-    return (
-      <Card>
-        <h2 className="font-semibold">{company} manager</h2>
-        <p className="mt-2 text-sm text-slate-700">
-          This company&apos;s check ran less than a minute ago. Try again shortly.
-        </p>
-      </Card>
-    );
-  }
   const { own, other } = result.counts;
   const leaked = ROWS.reduce((sum, { key }) => sum + other[key], 0);
 

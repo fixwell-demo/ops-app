@@ -4,7 +4,9 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import type { ActionResult } from '@/lib/action-result';
 import {
+  AT_DEMO_LIMIT,
   authorize,
+  DEMO_LIMIT,
   failed,
   invalid,
   NOT_ALLOWED,
@@ -91,6 +93,7 @@ export async function createInquiry(
     })
     .select('id')
     .single();
+  if (error?.code === DEMO_LIMIT) return AT_DEMO_LIMIT;
   if (error || !data) return failed('Creating an inquiry', error);
 
   revalidateInquiry(data.id);
@@ -180,6 +183,7 @@ export async function createJobFromInquiry(
     p_address: address,
   });
   if (error) {
+    if (error.code === DEMO_LIMIT) return AT_DEMO_LIMIT;
     const refused = error.code === '23514' ? refusedJob(error.message) : null;
     return refused ?? failed('Creating a job', error);
   }

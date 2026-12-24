@@ -49,6 +49,9 @@ export function unguardedExports(content: string, checks: readonly string[]): st
   });
 }
 
+/** The names of a module's runtime exports, or the statement where it has no plain name. */
+export const runtimeExports = (content: string): string[] => unguardedExports(content, []);
+
 /** True when the default export is a function that awaits one of `checks`. */
 export function defaultExportAwaits(content: string, checks: readonly string[]): boolean {
   return parse(content).statements.some(

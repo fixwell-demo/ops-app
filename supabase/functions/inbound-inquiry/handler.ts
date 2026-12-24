@@ -116,6 +116,8 @@ function databaseFailure({ code, message }: { code?: string; message?: string })
   if (code && (code.startsWith('22') || code === '23502' || code === '23514')) {
     return { ...invalid(), outcome: 'rejected_by_database', code };
   }
+  // The company is full until the nightly reset: the sender tries again later.
+  if (code === 'P0009') return { ...unavailable('company_limit'), code };
   // P0002 is INBOUND_COMPANY_SLUG naming no company: our fault, so the sender should retry.
   const outcome = code === 'P0002' ? 'unknown_company' : 'database_error';
   return { ...unavailable(outcome), code };

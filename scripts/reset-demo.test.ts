@@ -8,39 +8,39 @@ const ENV = {
 };
 const COUNTS = { companies: 2, users: 10, inquiries: 16, jobs: 16, drafts: 12 };
 
-type Entry = { name: string; id: string | null };
-type Refusal = { code?: string; message?: string; statusCode?: string };
+type Refusal = { code?: string; message?: string; statusCode?: string; name?: string };
+type Reply = { data: unknown; error: Refusal | null; status?: number };
 
-/** A bucket held as a set of paths, listed the way Storage lists: one folder level at a time. */
-function fakeSupabase(paths: string[] = []) {
-  const stored = new Set(paths);
+/** What supabase-js answers when the request never got there. */
+const NETWORK: Reply = {
+  data: null,
+  error: { code: '', message: `TypeError: fetch failed ${ENV.SUPABASE_SECRET_KEY}` },
+  status: 0,
+};
+
+/** A bucket and the job_files rows as sets of paths; orphans are what has no row. */
+function fakeSupabase(objects: string[] = [], rows: string[] = []) {
+  const stored = new Set(objects);
+  const withRow = new Set(rows);
   const steps: string[] = [];
-  const bucket = {
-    list: vi.fn(async (prefix: string, { limit, offset }: { limit: number; offset: number }) => {
-      steps.push(`list ${prefix || '/'} ${offset}`);
-      const under = [...stored]
-        .filter((path) => !prefix || path.startsWith(`${prefix}/`))
-        .map((path) => path.slice(prefix ? prefix.length + 1 : 0).split('/'));
-      const entries = new Map<string, Entry>(
-        under.map(([name, ...rest]) => [name, { name, id: rest.length ? null : `id-${name}` }]),
-      );
-      return {
-        data: [...entries.values()].slice(offset, offset + limit),
-        error: null as Refusal | null,
-      };
-    }),
-    remove: vi.fn(async (names: string[]) => {
-      steps.push(`remove ${names.length}`);
-      for (const name of names) stored.delete(name);
-      return { data: [], error: null as Refusal | null };
-    }),
-  };
-  const rpc = vi.fn(async (name: string) => {
-    steps.push(name);
-    return { data: COUNTS as unknown, error: null as Refusal | null };
+  const reset = vi.fn(async (): Promise<Reply> => ({ data: COUNTS, error: null, status: 200 }));
+  const orphans = vi.fn(async (): Promise<Reply> => {
+    const names = [...stored].filter((path) => !withRow.has(path)).sort();
+    return { data: names.slice(0, 1000), error: null, status: 200 };
   });
-  const client = { storage: { from: vi.fn(() => bucket) }, rpc };
-  return { client, bucket, rpc, stored, steps };
+  const rpc = vi.fn((name: string) => {
+    steps.push(name);
+    if (name === 'reset_demo') return reset();
+    if (name === 'job_file_orphans') return orphans();
+    throw new Error(`unexpected rpc ${name}`);
+  });
+  const remove = vi.fn(async (names: string[]) => {
+    steps.push(`remove ${names.length}`);
+    for (const name of names) stored.delete(name);
+    return { data: [], error: null as Refusal | null };
+  });
+  const client = { storage: { from: vi.fn(() => ({ remove })) }, rpc };
+  return { client, remove, rpc, reset, orphans, stored, steps };
 }
 
 async function reset({
@@ -53,8 +53,28 @@ async function reset({
 } = {}) {
   const lines: string[] = [];
   const createAdmin = vi.fn(() => supabase.client);
-  const code = await run(env, { createAdmin, seedFiles, print: (line) => lines.push(line) });
-  return { code, lines, createAdmin, seedFiles, ...supabase };
+  const sleep = vi.fn(async (ms: number) => {
+    supabase.steps.push(`sleep ${ms}`);
+  });
+  const code = await run(env, {
+    createAdmin,
+    seedFiles,
+    sleep,
+    print: (line) => {
+      supabase.steps.push('print');
+      lines.push(line);
+    },
+  });
+  return {
+    code,
+    lines,
+    createAdmin,
+    seedFiles,
+    sleep,
+    supabase,
+    ...supabase,
+    reset: supabase.reset,
+  };
 }
 
 const printed = (lines: string[]) => {
@@ -63,7 +83,7 @@ const printed = (lines: string[]) => {
 };
 
 describe('the nightly reset', () => {
-  it('empties the bucket, restores the database, then uploads the sample files', async () => {
+  it('restores the database, removes the files without a row, uploads the samples, reports', async () => {
     const { code, lines, steps, stored, createAdmin, seedFiles, client } = await reset();
 
     expect(code).toBe(0);
@@ -71,10 +91,14 @@ describe('the nightly reset', () => {
     expect(createAdmin).toHaveBeenCalledWith(ENV.SUPABASE_URL, ENV.SUPABASE_SECRET_KEY);
     expect(client.storage.from).toHaveBeenCalledWith('job-files');
     expect(seedFiles).toHaveBeenCalledWith(ENV.SUPABASE_URL, ENV.SUPABASE_PUBLISHABLE_KEY);
-    const restored = steps.indexOf('reset_demo');
-    expect(steps.indexOf('remove 3')).toBeLessThan(restored);
-    // Looked at once more, before the files go back.
-    expect(steps.slice(restored + 1)).toEqual(['list / 0', 'sample files']);
+    expect(steps).toEqual([
+      'reset_demo',
+      'job_file_orphans',
+      'remove 3',
+      'job_file_orphans',
+      'sample files',
+      'print',
+    ]);
     expect(printed(lines)).toEqual({
       reset: 'ok',
       objects_removed: 3,
@@ -85,85 +109,116 @@ describe('the nightly reset', () => {
     });
   });
 
-  it('pages through every folder and removes in batches', async () => {
-    const paths = Array.from({ length: 250 }, (_, i) => `c1/j1/${String(i).padStart(3, '0')}.png`);
-    const { code, stored, steps, lines } = await reset({ supabase: fakeSupabase(paths) });
+  it('never removes an object that has a row', async () => {
+    const supabase = fakeSupabase(['c1/j1/kept.png', 'c1/j1/orphan.png'], ['c1/j1/kept.png']);
+
+    const { code, stored, remove } = await reset({ supabase });
+
+    expect(code).toBe(0);
+    expect([...stored]).toEqual(['c1/j1/kept.png']);
+    expect(remove.mock.calls).toEqual([[['c1/j1/orphan.png']]]);
+  });
+
+  it('asks again until no orphan is left, removing in batches', async () => {
+    const paths = Array.from({ length: 1250 }, (_, i) => `c1/j1/${String(i).padStart(4, '0')}`);
+    const { code, stored, orphans, remove, lines } = await reset({ supabase: fakeSupabase(paths) });
 
     expect(code).toBe(0);
     expect(stored.size).toBe(0);
-    expect(steps).toContain('list c1/j1 200');
-    expect(steps.filter((step) => step.startsWith('remove'))).toEqual([
-      'remove 100',
-      'remove 100',
-      'remove 50',
-    ]);
-    expect(printed(lines).objects_removed).toBe(250);
+    expect(orphans).toHaveBeenCalledTimes(3);
+    expect(remove.mock.calls.every(([names]) => names.length <= 100)).toBe(true);
+    expect(printed(lines).objects_removed).toBe(1250);
   });
 
-  it('removes what arrived meanwhile and tries again when the database refuses', async () => {
-    const supabase = fakeSupabase(['c1/j1/a.png']);
-    supabase.rpc.mockImplementationOnce(async () => {
-      supabase.stored.add('c1/j1/late.png');
-      return { data: null, error: { code: 'P0008' } };
-    });
-
-    const { code, lines, stored } = await reset({ supabase });
-
-    expect(code).toBe(0);
-    expect(stored.size).toBe(0);
-    expect(supabase.rpc).toHaveBeenCalledTimes(2);
-    expect(printed(lines)).toMatchObject({ attempts: 2, objects_removed: 2 });
-  });
-
-  it('removes an object stored while the database was restoring', async () => {
+  it('gives up after 20 rounds that leave orphans, without uploading', async () => {
     const supabase = fakeSupabase();
-    supabase.rpc.mockImplementationOnce(async () => {
-      supabase.stored.add('c1/j1/late.png');
-      return { data: COUNTS, error: null };
-    });
+    supabase.orphans.mockResolvedValue({ data: ['c1/j1/stuck.png'], error: null });
 
-    const { code, stored } = await reset({ supabase });
-
-    expect(code).toBe(0);
-    expect(stored.size).toBe(0);
-  });
-
-  it('gives up after five retries', async () => {
-    const supabase = fakeSupabase();
-    supabase.rpc.mockResolvedValue({ data: null, error: { code: 'P0008' } });
-
-    const { code, lines, seedFiles } = await reset({ supabase });
+    const { code, lines, remove, seedFiles } = await reset({ supabase });
 
     expect(code).toBe(1);
-    expect(supabase.rpc).toHaveBeenCalledTimes(6);
+    expect(remove).toHaveBeenCalledTimes(20);
     expect(seedFiles).not.toHaveBeenCalled();
-    expect(printed(lines)).toEqual({ reset: 'failed', step: 'database', code: 'P0008' });
+    expect(printed(lines)).toEqual({ reset: 'failed', step: 'storage', code: 'orphans_remain' });
+  });
+
+  it.each<[string, Reply]>([
+    ['a deadlock', { data: null, error: { code: '40P01' }, status: 500 }],
+    ['a lock that took too long', { data: null, error: { code: '55P03' }, status: 500 }],
+    ['the time limit', { data: null, error: { code: '57014' }, status: 500 }],
+    ['a network error', NETWORK],
+  ])('tries the database again after %s, with a pause', async (_name, refusal) => {
+    const supabase = fakeSupabase();
+    supabase.reset.mockResolvedValueOnce(refusal);
+
+    const { code, lines, steps, sleep } = await reset({ supabase });
+
+    expect(code).toBe(0);
+    expect(steps.slice(0, 3)).toEqual(['reset_demo', 'sleep 2000', 'reset_demo']);
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(printed(lines)).toMatchObject({ attempts: 2 });
+  });
+
+  it.each<[string, Reply, string]>([
+    ['40P01', { data: null, error: { code: '40P01' }, status: 500 }, '40P01'],
+    ['a network error', NETWORK, 'network'],
+  ])('gives up after three retries of %s', async (_name, refusal, word) => {
+    const supabase = fakeSupabase();
+    supabase.reset.mockResolvedValue(refusal);
+
+    const { code, lines, orphans, seedFiles } = await reset({ supabase });
+
+    expect(code).toBe(1);
+    expect(supabase.reset).toHaveBeenCalledTimes(4);
+    expect(orphans).not.toHaveBeenCalled();
+    expect(seedFiles).not.toHaveBeenCalled();
+    expect(printed(lines)).toEqual({ reset: 'failed', step: 'database', code: word });
   });
 
   it.each<[string, (s: ReturnType<typeof fakeSupabase>) => void, object]>([
     [
-      'the listing is refused',
-      (s) => s.bucket.list.mockResolvedValue({ data: [], error: { statusCode: '403' } }),
-      { step: 'storage', code: '403' },
-    ],
-    [
-      'the removal is refused',
-      (s) => s.bucket.remove.mockResolvedValue({ data: [], error: { statusCode: '500' } }),
-      { step: 'storage', code: '500' },
-    ],
-    [
-      'the database fails',
+      'the database refuses',
       (s) =>
-        s.rpc.mockResolvedValue({
+        s.reset.mockResolvedValue({
           data: null,
           error: { code: '42501', message: `for ${ENV.SUPABASE_SECRET_KEY}` },
+          status: 403,
         }),
       { step: 'database', code: '42501' },
     ],
     [
+      'the answer has no code but a status',
+      (s) => s.reset.mockResolvedValue({ data: null, error: { message: 'bad' }, status: 502 }),
+      { step: 'database', code: '502' },
+    ],
+    [
       'a call throws',
-      (s) => s.rpc.mockRejectedValue(new TypeError(`bad ${ENV.SUPABASE_SECRET_KEY}`)),
+      (s) => s.reset.mockRejectedValue(new TypeError(`bad ${ENV.SUPABASE_SECRET_KEY}`)),
       { step: 'database', code: 'TypeError' },
+    ],
+    [
+      'the orphans cannot be listed',
+      (s) => s.orphans.mockResolvedValue(NETWORK),
+      { step: 'storage', code: 'network' },
+    ],
+    [
+      'the orphans are not names',
+      (s) => s.orphans.mockResolvedValue({ data: [{ name: 'x' }], error: null }),
+      { step: 'storage', code: 'bad_names' },
+    ],
+    [
+      'the removal is refused',
+      (s) => s.remove.mockResolvedValue({ data: [], error: { statusCode: '500' } }),
+      { step: 'storage', code: '500' },
+    ],
+    [
+      'the removal does not get there',
+      (s) =>
+        s.remove.mockResolvedValue({
+          data: [],
+          error: { name: 'StorageUnknownError', message: 'fetch failed' },
+        }),
+      { step: 'storage', code: 'network' },
     ],
   ])('fails when %s, naming the step and the code alone', async (_name, arrange, failure) => {
     const supabase = fakeSupabase(['c1/j1/a.png']);
@@ -198,29 +253,30 @@ describe('the nightly reset', () => {
     for (const value of Object.values(ENV)) expect(lines.join()).not.toContain(value);
   });
 
-  it.each(['SUPABASE_URL', 'SUPABASE_SECRET_KEY'])(
-    'has nothing to do without %s, and that is no failure',
-    async (name) => {
-      const { code, lines, createAdmin } = await reset({ env: { ...ENV, [name]: '' } });
-
-      expect(code).toBe(0);
-      expect(lines).toEqual(['nothing to reset: Supabase is not configured']);
-      expect(createAdmin).not.toHaveBeenCalled();
-    },
-  );
-
-  // Without it the files could not be put back, so nothing is removed either.
-  it('fails before touching anything without the publishable key', async () => {
-    const env = { ...ENV, SUPABASE_PUBLISHABLE_KEY: undefined };
+  it.each([undefined, ''])('has nothing to do when SUPABASE_URL is %j', async (value) => {
+    const env = { ...ENV, SUPABASE_URL: value };
 
     const { code, lines, createAdmin } = await reset({ env });
 
-    expect(code).toBe(1);
-    expect(printed(lines)).toEqual({
-      reset: 'failed',
-      step: 'settings',
-      code: 'SUPABASE_PUBLISHABLE_KEY is not set',
-    });
+    expect(code).toBe(0);
+    expect(lines).toEqual(['nothing to reset: Supabase is not configured']);
     expect(createAdmin).not.toHaveBeenCalled();
   });
+
+  // A database that is there and is not reset must not pass for a good night.
+  it.each(['SUPABASE_SECRET_KEY', 'SUPABASE_PUBLISHABLE_KEY'])(
+    'fails before touching anything without %s',
+    async (name) => {
+      const { code, lines, createAdmin } = await reset({ env: { ...ENV, [name]: '' } });
+
+      expect(code).toBe(1);
+      expect(printed(lines)).toEqual({
+        reset: 'failed',
+        step: 'settings',
+        code: `${name} is not set`,
+      });
+      for (const value of Object.values(ENV)) expect(lines.join()).not.toContain(value);
+      expect(createAdmin).not.toHaveBeenCalled();
+    },
+  );
 });
