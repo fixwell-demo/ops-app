@@ -56,11 +56,16 @@ async function expectUnavailable(response: Response) {
   expect(response.headers.get('location')).toBeNull();
   expect(response.headers.get('retry-after')).toBe('5');
   expect(response.headers.get('cache-control')).toBe('no-store');
-  expect(response.headers.get('content-type')).toContain('text/plain');
+  expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
   expect(nonceOf(response.headers.get('content-security-policy'))).toBeTruthy();
-  expect(await response.text()).toBe(
-    'The sign-in service is not responding. Try again in a moment.',
-  );
+  const html = await response.text();
+  expect(html).toMatch(/^<!doctype html>/i);
+  expect(html).toContain('The sign-in service is not responding. Try again in a moment.');
+  expect(html).toContain('Fictional company, demo data');
+  expect(html).toContain('<meta name="robots" content="noindex,nofollow">');
+  // The page comes back by itself; the policy allows neither scripts nor styles of its own.
+  expect(html).toContain('<meta http-equiv="refresh" content="5">');
+  expect(html).not.toMatch(/<script|<style|style=|\son\w+=/i);
 }
 
 function expectPassed(response: Response) {
@@ -91,7 +96,7 @@ describe('Server Action requests without a user', () => {
 });
 
 describe('route protection', () => {
-  const PROTECTED = ['/inquiries', '/inquiries/new', '/jobs', '/jobs/123'];
+  const PROTECTED = ['/inquiries', '/inquiries/new', '/jobs', '/jobs/123', '/board'];
   const PUBLIC = ['/', '/login', '/api/health', '/nope', '/jobsite', '/inquiries-help'];
 
   it('lets the browser connect to Supabase over http and websockets', async () => {

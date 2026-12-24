@@ -14,8 +14,8 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: src/app/(app)/board/
+    tests: e2e/board.spec.ts
     runs:
   - skill: supabase-edge-functions
     title: Edge Functions for signed webhooks

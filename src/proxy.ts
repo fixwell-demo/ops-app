@@ -3,7 +3,7 @@ import { publicEnv } from '@/lib/env';
 import { buildCsp } from '@/lib/security/csp';
 import { carryOver, updateSession } from '@/lib/supabase/proxy';
 
-const PROTECTED_PATHS = ['/inquiries', '/jobs'];
+const PROTECTED_PATHS = ['/board', '/inquiries', '/jobs'];
 
 const isProtected = (pathname: string) =>
   PROTECTED_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
@@ -40,14 +40,36 @@ async function checkSession(request: NextRequest, response: NextResponse) {
   }
 }
 
+// Reloads itself, so a page comes back when the service does. It also stands in for a refresh
+// of an open page: Next's router loads a response it cannot read as a document. No script and
+// no style: the policy would refuse them.
+const UNAVAILABLE_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="refresh" content="5">
+<link rel="icon" href="data:,">
+<title>Fixwell operations</title>
+</head>
+<body>
+<p>Fictional company, demo data</p>
+<main>
+<p>The sign-in service is not responding. Try again in a moment.</p>
+</main>
+</body>
+</html>
+`;
+
 // Not a redirect to /login: that page may then find a session and send the visitor straight back.
 function unavailable(csp: string): NextResponse {
-  return new NextResponse('The sign-in service is not responding. Try again in a moment.', {
+  return new NextResponse(UNAVAILABLE_PAGE, {
     status: 503,
     headers: {
       'Cache-Control': 'no-store',
       'Content-Security-Policy': csp,
-      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Type': 'text/html; charset=utf-8',
       'Retry-After': '5',
     },
   });

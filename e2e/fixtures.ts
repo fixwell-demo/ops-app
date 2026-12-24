@@ -25,29 +25,59 @@ function addressFor(testId: string): string {
   return `fd00:${hex.slice(0, 4)}:${hex.slice(4, 8)}:${hex.slice(8, 12)}::1`;
 }
 
-export const test = base.extend<{ noBrowserErrors: void }>({
+// What went wrong in a browser is added to `errors`; CSP violations are console errors.
+function watch(context: BrowserContext, errors: string[]): void {
+  context.on('console', (message) => {
+    if (message.type() !== 'error') return;
+    const { url } = message.location();
+    if (message.text().includes('status of 404') && missing.get(context)?.has(url)) return;
+    errors.push(`${message.text()} (${url})`);
+  });
+  context.on('weberror', (webError) => errors.push(webError.error().message));
+}
+
+type Fixtures = {
+  browserErrors: string[];
+  /** A page in one more browser of its own, watched and closed like the test's first one. */
+  openSession: (name: string) => Promise<Page>;
+};
+
+export const test = base.extend<Fixtures>({
   // Sign-ins and session refreshes are limited per client address. Every test counts as a client
   // of its own, so that the suite does not use up one shared allowance.
   extraHTTPHeaders: async ({ extraHTTPHeaders }, provide, testInfo) => {
     await provide({ ...extraHTTPHeaders, 'x-forwarded-for': addressFor(testInfo.testId) });
   },
 
-  // Fails a test if anything went wrong in the browser; CSP violations are console errors.
-  noBrowserErrors: [
+  // Fails a test if anything went wrong in the browser.
+  browserErrors: [
     async ({ context }, provide) => {
       const errors: string[] = [];
-      context.on('console', (message) => {
-        if (message.type() !== 'error') return;
-        const { url } = message.location();
-        if (message.text().includes('status of 404') && missing.get(context)?.has(url)) return;
-        errors.push(`${message.text()} (${url})`);
-      });
-      context.on('weberror', (webError) => errors.push(webError.error().message));
+      watch(context, errors);
 
-      await provide();
+      await provide(errors);
 
       expect(errors, 'errors in the browser').toEqual([]);
     },
     { auto: true },
   ],
+
+  openSession: async ({ browser, browserErrors, extraHTTPHeaders }, provide, testInfo) => {
+    const contexts: BrowserContext[] = [];
+
+    await provide(async (name) => {
+      // The other options of the project (viewport, base URL) apply to it by themselves.
+      const context = await browser.newContext({
+        extraHTTPHeaders: {
+          ...extraHTTPHeaders,
+          'x-forwarded-for': addressFor(`${testInfo.testId} ${name}`),
+        },
+      });
+      contexts.push(context);
+      watch(context, browserErrors);
+      return context.newPage();
+    });
+
+    await Promise.all(contexts.map((context) => context.close()));
+  },
 });
