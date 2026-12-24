@@ -1,4 +1,4 @@
-import { expect, test, type Page } from './fixtures';
+import { expect, gotoNotFound, test, type Page } from './fixtures';
 
 async function signInAs(page: Page, email: string) {
   await page.goto('/login');
@@ -9,15 +9,17 @@ async function signInAs(page: Page, email: string) {
 const oneMain = (page: Page) => expect(page.locator('main')).toHaveCount(1);
 
 test('every page has exactly one main landmark', async ({ page }) => {
-  for (const path of ['/', '/login', '/nope']) {
+  for (const path of ['/', '/login']) {
     await page.goto(path);
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     await oneMain(page);
   }
 
+  await gotoNotFound(page, '/nope');
+  await oneMain(page);
+
   await signInAs(page, 'fixwell.tech1@example.com');
-  await page.goto('/inquiries');
-  await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+  await gotoNotFound(page, '/inquiries');
   await oneMain(page);
 
   await page.context().clearCookies();

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from './fixtures';
+import { expect, gotoNotFound, test, type Page } from './fixtures';
 
 // Customers of the other company in supabase/seed.sql.
 const HARBOURLINE_CUSTOMERS = [
@@ -35,7 +35,5 @@ test('a technician sees their jobs and no inquiries', async ({ page }) => {
   await expect(page.getByRole('heading', { level: 1, name: 'My jobs' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Inquiries' })).toHaveCount(0);
 
-  const response = await page.goto('/inquiries');
-  expect(response?.status()).toBe(404);
-  await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+  await gotoNotFound(page, '/inquiries');
 });

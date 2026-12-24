@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 
 test('the home page renders with the demo notice and no indexing', async ({ page }) => {
   const response = await page.goto('/');
