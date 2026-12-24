@@ -161,6 +161,13 @@ time, so one image works everywhere. Without them the app still starts: the home
 `/api/health` work, the login page says the database is not connected, and the other pages
 answer 503.
 
+## Deployment
+
+`Dockerfile` builds a self-contained server on port 3000 that runs as an unprivileged user
+with a read-only root filesystem (it needs a tmpfs on `/tmp` and `/app/.next/cache`).
+`deploy/compose.yml` runs it on the server, where the settings come from that project's
+`.env` file. A merge to `main` builds the image, pushes it to GHCR and deploys it.
+
 ## Licence
 
 MIT

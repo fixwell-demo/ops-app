@@ -10,6 +10,8 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // A self-contained server for the container image.
+  output: 'standalone',
   poweredByHeader: false,
   // Keep the Next CLI from writing extra files into the repository.
   agentRules: false,
