@@ -31,5 +31,6 @@ describe('nextParamSchema', () => {
     expect(nextParamSchema.parse('/jobs')).toBe('/jobs');
     expect(nextParamSchema.parse(['/jobs', '/x'])).toBeUndefined();
     expect(nextParamSchema.parse(undefined)).toBeUndefined();
+    expect(nextParamSchema.parse(`/${'a'.repeat(2000)}`)).toBeUndefined();
   });
 });

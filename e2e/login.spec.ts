@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 
 test('a demo login opens the app, and signing out closes it', async ({ page }) => {
   await page.goto('/login');

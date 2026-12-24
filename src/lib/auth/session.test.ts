@@ -5,6 +5,7 @@ import { ForbiddenError, getSessionContext, requireRole } from './session';
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
 const eq = vi.fn();
+const order = vi.fn();
 let claims: { sub: string } | null;
 let row: object | null;
 
@@ -14,7 +15,10 @@ const query = {
     eq(column, value);
     return query;
   },
-  order: () => query,
+  order: (column: string, options: { ascending: boolean }) => {
+    order(column, options);
+    return query;
+  },
   limit: () => query,
   maybeSingle: async () => ({ data: row, error: null }),
 };
@@ -48,6 +52,12 @@ describe('getSessionContext', () => {
       displayName: 'Someone',
     });
     expect(eq).toHaveBeenCalledWith('user_id', 'user-1');
+  });
+
+  it('takes the oldest membership', async () => {
+    await getSessionContext();
+
+    expect(order.mock.calls[0]).toEqual(['created_at', { ascending: true }]);
   });
 
   it('is null without a verified user', async () => {

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './fixtures';
 
 // Customers of the other company in supabase/seed.sql.
 const HARBOURLINE_CUSTOMERS = [

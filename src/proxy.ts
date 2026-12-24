@@ -8,6 +8,15 @@ const PROTECTED_PATHS = ['/inquiries', '/jobs'];
 const isProtected = (pathname: string) =>
   PROTECTED_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 
+/**
+ * A Server Action call: with JavaScript it names the action in a header, without it the form
+ * is posted as multipart. Next tells them apart from page requests the same way.
+ */
+const isActionRequest = (request: NextRequest) =>
+  request.method === 'POST' &&
+  (request.headers.has('next-action') ||
+    (request.headers.get('content-type')?.startsWith('multipart/form-data') ?? false));
+
 /** Undefined when not configured, so that public pages still render. */
 function supabaseUrl(): string | undefined {
   try {
@@ -27,14 +36,28 @@ async function checkSession(request: NextRequest, response: NextResponse) {
   });
 
   try {
-    return await Promise.race([updateSession(request, response), timeout]);
+    const session = await Promise.race([updateSession(request, response), timeout]);
+    return { ...session, failed: false };
   } catch (error) {
-    // Fail closed: without a verified user, protected paths redirect.
+    // Fail closed: without a verified user, protected pages are not served.
     console.error('Session check failed:', error instanceof Error ? error.message : error);
-    return { response, userId: null };
+    return { response, userId: null, failed: true };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Not a redirect to /login: that page may then find a session and send the visitor straight back.
+function unavailable(csp: string): NextResponse {
+  return new NextResponse('The sign-in service is not responding. Try again in a moment.', {
+    status: 503,
+    headers: {
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': csp,
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Retry-After': '5',
+    },
+  });
 }
 
 export async function proxy(request: NextRequest): Promise<NextResponse> {
@@ -51,9 +74,13 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   const next = NextResponse.next({ request: { headers: request.headers } });
   next.headers.set('Content-Security-Policy', csp);
 
-  const { response, userId } = await checkSession(request, next);
+  const { response, userId, failed } = await checkSession(request, next);
   const { pathname, search } = request.nextUrl;
   if (userId !== null || !isProtected(pathname)) return response;
+  // Actions check the caller themselves. Sign-out has to run without a session, to drop the
+  // cookie, and a redirect would replay the POST at /login.
+  if (isActionRequest(request)) return response;
+  if (failed) return unavailable(csp);
 
   const login = new URL('/login', request.url);
   login.searchParams.set('next', `${pathname}${search}`);

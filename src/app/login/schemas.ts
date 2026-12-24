@@ -11,5 +11,5 @@ export const loginSchema = z.object({
     .max(200, 'That password is too long.'),
 });
 
-/** The `next` search param: repeated or missing means none. safeNextPath vets the value. */
-export const nextParamSchema = z.string().optional().catch(undefined);
+/** The `next` parameter: repeated, overlong or missing means none. safeNextPath vets the value. */
+export const nextParamSchema = z.string().max(2000).optional().catch(undefined);

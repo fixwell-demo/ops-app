@@ -9,6 +9,17 @@ describe('safeNextPath', () => {
     },
   );
 
+  it('returns the percent-encoded form, which is safe in a header', () => {
+    const path = safeNextPath('/jobs/✓?q=é#ü', '/fallback');
+
+    expect(path).toBe('/jobs/%E2%9C%93?q=%C3%A9#%C3%BC');
+    expect(path.startsWith('/jobs/')).toBe(true);
+  });
+
+  it('returns the normalised path', () => {
+    expect(safeNextPath('/inquiries/../jobs', '/fallback')).toBe('/jobs');
+  });
+
   it.each<[string, unknown]>([
     ['an absolute URL', 'https://evil.example'],
     ['a protocol-relative URL', '//evil.example'],

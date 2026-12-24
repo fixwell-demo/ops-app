@@ -48,6 +48,48 @@ describe('proxy', () => {
   });
 });
 
+const send = (path: string, init: { method?: string; headers?: Record<string, string> }) =>
+  proxy(new NextRequest(`http://localhost:3100${path}`, { method: 'POST', ...init }));
+
+async function expectUnavailable(response: Response) {
+  expect(response.status).toBe(503);
+  expect(response.headers.get('location')).toBeNull();
+  expect(response.headers.get('retry-after')).toBe('5');
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.headers.get('content-type')).toContain('text/plain');
+  expect(nonceOf(response.headers.get('content-security-policy'))).toBeTruthy();
+  expect(await response.text()).toBe(
+    'The sign-in service is not responding. Try again in a moment.',
+  );
+}
+
+function expectPassed(response: Response) {
+  expect(response.status).toBe(200);
+  expect(response.headers.get('location')).toBeNull();
+  expect(response.headers.get('x-middleware-next')).toBe('1');
+  expect(nonceOf(response.headers.get('content-security-policy'))).toBeTruthy();
+}
+
+describe('Server Action requests without a user', () => {
+  const MULTIPART = { 'content-type': 'multipart/form-data; boundary=x' };
+
+  it.each<[string, Record<string, string>]>([
+    ['a fetch action', { 'next-action': 'abc' }],
+    ['a form posted without JavaScript', MULTIPART],
+  ])('are not redirected: %s', async (_name, headers) => {
+    expectPassed(await send('/jobs/123', { headers }));
+  });
+
+  it.each<[string, { method?: string; headers?: Record<string, string> }]>([
+    ['a GET with the action header', { method: 'GET', headers: { 'next-action': 'abc' } }],
+    ['a PUT with the action header', { method: 'PUT', headers: { 'next-action': 'abc' } }],
+    ['a plain POST', {}],
+    ['a urlencoded POST', { headers: { 'content-type': 'application/x-www-form-urlencoded' } }],
+  ])('do not include %s, which is redirected', async (_name, init) => {
+    expect((await send('/jobs', init)).status).toBe(307);
+  });
+});
+
 describe('route protection', () => {
   const PROTECTED = ['/inquiries', '/inquiries/new', '/jobs', '/jobs/123'];
   const PUBLIC = ['/', '/login', '/api/health', '/nope', '/jobsite', '/inquiries-help'];
@@ -114,11 +156,12 @@ describe('route protection', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
     });
 
-    it('redirects a protected path', async () => {
-      const response = await run('/jobs');
+    it('answers 503 on a protected path instead of redirecting', async () => {
+      await expectUnavailable(await run('/jobs'));
+    });
 
-      expect(response.status).toBe(307);
-      expect(response.headers.get('content-security-policy')).toContain("'nonce-");
+    it('lets a Server Action through, so that the action decides', async () => {
+      expectPassed(await send('/jobs', { headers: { 'next-action': 'abc' } }));
     });
 
     it('still serves a public path', async () => {
@@ -148,13 +191,13 @@ describe('route protection', () => {
       return { pending, settled };
     };
 
-    it('waits for 3 seconds, then redirects a protected path', async () => {
+    it('waits for 3 seconds, then answers 503 on a protected path', async () => {
       const { pending, settled } = await after('/jobs', 2999);
       expect(settled).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(1);
 
-      expect((await pending).status).toBe(307);
+      await expectUnavailable(await pending);
     });
 
     it('then serves a public path', async () => {

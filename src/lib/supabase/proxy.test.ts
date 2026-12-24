@@ -1,4 +1,5 @@
 import type { CookieMethodsServer } from '@supabase/ssr';
+import { AuthRetryableFetchError } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { updateSession } from './proxy';
@@ -58,6 +59,16 @@ describe('updateSession', () => {
     const { request, response } = run();
 
     await expect(updateSession(request, response)).resolves.toMatchObject({ userId: null });
+  });
+
+  it('throws when the auth service does not answer, rather than reporting no user', async () => {
+    getClaims.mockResolvedValue({
+      data: null,
+      error: new AuthRetryableFetchError('Bad Gateway', 502),
+    });
+    const { request, response } = run();
+
+    await expect(updateSession(request, response)).rejects.toThrow('Bad Gateway');
   });
 
   it('writes refreshed cookies and cache headers to the browser and the renderer', async () => {

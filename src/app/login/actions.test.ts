@@ -14,6 +14,7 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
 const GENERIC = { ok: false, error: 'Wrong email or password.' };
 const LIMITED = { ok: false, error: 'Too many attempts. Try again in a few minutes.' };
+const BUSY = { ok: false, error: 'Sign-in is busy right now. Try again shortly.' };
 
 const signInWithPassword = vi.fn();
 const signOut = vi.fn();
@@ -63,7 +64,9 @@ function submit(fields: Record<string, string>) {
 
 const credentials = { email: 'fixwell.dispatcher@example.com', password: 'a-password' };
 const wrongPassword = () =>
-  signInWithPassword.mockResolvedValue({ error: { message: 'Invalid login credentials' } });
+  signInWithPassword.mockResolvedValue({
+    error: { message: 'Invalid login credentials', status: 400 },
+  });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -97,11 +100,55 @@ describe('signIn', () => {
     expect(redirect).not.toHaveBeenCalled();
   });
 
-  it('gives the generic error when Supabase cannot be reached', async () => {
+  it.each<[string, () => void]>([
+    ['status 429', () => signInWithPassword.mockResolvedValue({ error: { status: 429 } })],
+    ['status 500', () => signInWithPassword.mockResolvedValue({ error: { status: 500 } })],
+    ['status 503', () => signInWithPassword.mockResolvedValue({ error: { status: 503 } })],
+    ['a network error', () => signInWithPassword.mockResolvedValue({ error: { status: 0 } })],
+    ['a thrown error', () => signInWithPassword.mockRejectedValue(new Error('unreachable'))],
+  ])('says sign-in is busy for %s and does not count a failure', async (_name, arrange) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    arrange();
+
+    for (let i = 0; i < 7; i++) expect(await submit(credentials)).toEqual(BUSY);
+
+    expect(log).toHaveBeenCalledTimes(7);
+    expect(log.mock.calls.flat().join(' ')).not.toContain(credentials.email);
+    expect(log.mock.calls.flat().join(' ')).not.toContain(credentials.password);
+  });
+
+  it('counts every attempt, successes included, up to 20 per address', async () => {
+    for (let i = 0; i < 20; i++) await expect(submit(credentials)).rejects.toThrow('redirect:');
+    vi.mocked(createClient).mockClear();
+    signInWithPassword.mockClear();
+
+    expect(await submit(credentials)).toEqual(LIMITED);
+    expect(createClient).not.toHaveBeenCalled();
+    expect(signInWithPassword).not.toHaveBeenCalled();
+
+    fromIp('192.0.2.200');
+    await expect(submit(credentials)).rejects.toThrow('redirect:');
+  });
+
+  it('signs out again when the membership lookup throws after signing in', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    signInWithPassword.mockRejectedValue(new Error('unreachable'));
+    vi.spyOn(query, 'maybeSingle').mockRejectedValue(new Error('database away'));
 
     expect(await submit(credentials)).toEqual(GENERIC);
+    expect(signOut).toHaveBeenCalledWith({ scope: 'local' });
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it('ignores a next path over 2000 characters', async () => {
+    await expect(submit({ ...credentials, next: `/jobs/${'a'.repeat(2000)}` })).rejects.toThrow(
+      /^redirect:\/inquiries$/,
+    );
+  });
+
+  it('redirects to the encoded form of a non-ASCII next path', async () => {
+    await expect(submit({ ...credentials, next: '/jobs/✓' })).rejects.toThrow(
+      'redirect:/jobs/%E2%9C%93',
+    );
   });
 
   it('blocks the 6th attempt after 5 failures without calling Supabase', async () => {

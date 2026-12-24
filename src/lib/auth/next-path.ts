@@ -4,7 +4,10 @@ const BASE = 'http://same-origin.invalid';
 const FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\\]/;
 const DOUBLE_SLASH = /^\/(\/|%2f|%5c)/i;
 
-/** The `next` parameter, if it is a path on this origin; otherwise the fallback. */
+/**
+ * The `next` parameter, if it is a path on this origin; otherwise the fallback. The path comes
+ * back normalised and percent-encoded, so that it can be sent in a header.
+ */
 export function safeNextPath(value: unknown, fallback: string): string {
   if (typeof value !== 'string' || !value.startsWith('/') || FORBIDDEN.test(value)) {
     return fallback;
@@ -14,5 +17,5 @@ export function safeNextPath(value: unknown, fallback: string): string {
   const url = new URL(value, BASE);
   // Dot segments can collapse into a leading "//", so the parsed path is checked too.
   if (url.origin !== BASE || DOUBLE_SLASH.test(url.pathname)) return fallback;
-  return value;
+  return `${url.pathname}${url.search}${url.hash}`;
 }

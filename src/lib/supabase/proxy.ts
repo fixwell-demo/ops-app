@@ -1,4 +1,5 @@
 import { createServerClient } from '@supabase/ssr';
+import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { NextResponse, type NextRequest } from 'next/server';
 import type { Database } from '@/lib/database.types';
 import { publicEnv } from '@/lib/env';
@@ -49,7 +50,9 @@ export async function updateSession(
 
   // getClaims() verifies the token; getSession() would trust whatever the cookie says.
   // It must run right after the client is created, so a refresh lands in `current`.
-  const { data } = await supabase.auth.getClaims();
+  const { data, error } = await supabase.auth.getClaims();
+  // No answer is not the same as no session: the caller must not send the visitor to sign in.
+  if (isAuthRetryableFetchError(error)) throw error;
 
   return { response: current, userId: data?.claims.sub ?? null };
 }

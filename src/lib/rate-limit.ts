@@ -3,8 +3,13 @@
  * as it allows it: parallel requests cannot all pass before the first one is counted.
  * `refund` takes back the latest one, for attempts that turn out not to count.
  */
-export function createRateLimiter(opts: { limit: number; windowMs: number; now?: () => number }) {
-  const { limit, windowMs, now = Date.now } = opts;
+export function createRateLimiter(opts: {
+  limit: number;
+  windowMs: number;
+  maxKeys?: number;
+  now?: () => number;
+}) {
+  const { limit, windowMs, maxKeys = 10_000, now = Date.now } = opts;
   const attempts = new Map<string, number[]>();
   let lastSweep = now();
 
@@ -27,10 +32,17 @@ export function createRateLimiter(opts: { limit: number; windowMs: number; now?:
       const times = recent(key, at);
       const allowed = times.length < limit;
       if (allowed) times.push(at);
+      // Re-inserted, so the map stays ordered from the least to the most recently used.
+      attempts.delete(key);
       attempts.set(key, times);
+      if (attempts.size > maxKeys) {
+        const [oldest] = attempts.keys();
+        attempts.delete(oldest);
+      }
       const retryAfterSeconds = allowed ? 0 : Math.ceil((times[0] + windowMs - at) / 1000);
       return { allowed, retryAfterSeconds };
     },
+    size: () => attempts.size,
     refund(key: string): void {
       attempts.get(key)?.pop();
     },

@@ -57,6 +57,29 @@ describe('createRateLimiter', () => {
     expect(limiter.check('a').allowed).toBe(false);
   });
 
+  it('drops expired keys', () => {
+    const { clock, limiter } = setup();
+    limiter.check('a');
+    limiter.check('b');
+
+    clock.now += 300_000;
+    limiter.check('c');
+
+    expect(limiter.size()).toBe(1);
+  });
+
+  it('keeps at most maxKeys, dropping the least recently used first', () => {
+    const limiter = createRateLimiter({ limit: 1, windowMs: 1000, maxKeys: 2 });
+    limiter.check('a');
+    limiter.check('b');
+    limiter.check('a');
+    limiter.check('c');
+
+    expect(limiter.size()).toBe(2);
+    expect(limiter.check('a').allowed).toBe(false);
+    expect(limiter.check('b').allowed).toBe(true);
+  });
+
   it('ignores a refund for an unknown key', () => {
     const { limiter, hit } = setup();
 
