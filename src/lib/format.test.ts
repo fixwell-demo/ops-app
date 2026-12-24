@@ -1,0 +1,37 @@
+import { describe, expect, it } from 'vitest';
+import { formatDate, formatDateTime, fromDateTimeInput, toDateTimeInput } from './format';
+
+describe('display', () => {
+  it('shows a stored UTC instant in Northbay time (Europe/Bucharest)', () => {
+    expect(formatDateTime('2026-12-24T22:30:00+00:00')).toBe('25 Dec 2026, 00:30');
+    expect(formatDateTime('2026-07-01T09:05:00Z')).toBe('1 Jul 2026, 12:05');
+    expect(formatDate('2026-12-24T22:30:00Z')).toBe('25 Dec 2026');
+  });
+});
+
+describe('date-time input', () => {
+  it.each([
+    ['2027-01-15T10:30', '2027-01-15T08:30:00.000Z'], // winter, UTC+2
+    ['2027-07-15T10:30', '2027-07-15T07:30:00.000Z'], // summer, UTC+3
+    // Clocks go forward on 28 March 2027 at 03:00 and back on 31 October at 04:00.
+    ['2027-03-28T02:59', '2027-03-28T00:59:00.000Z'],
+    ['2027-03-28T04:00', '2027-03-28T01:00:00.000Z'],
+    ['2027-03-28T03:30', '2027-03-28T01:30:00.000Z'], // does not exist: moved an hour on
+    ['2027-10-31T03:30', '2027-10-31T00:30:00.000Z'], // happens twice: the first one
+    ['2027-10-31T04:00', '2027-10-31T02:00:00.000Z'],
+  ])('reads %s as %s', (local, utc) => {
+    expect(fromDateTimeInput(local)).toBe(utc);
+  });
+
+  it.each(['', 'soon', '2027-02-30T10:00', '2027-01-15T24:00', '2027-01-15', '1800-01-01T10:00'])(
+    'rejects %j',
+    (value) => {
+      expect(fromDateTimeInput(value)).toBeNull();
+    },
+  );
+
+  it('writes a stored instant back the way the input wants it', () => {
+    expect(toDateTimeInput('2027-07-15T07:30:00+00:00')).toBe('2027-07-15T10:30');
+    expect(toDateTimeInput('2027-01-14T22:00:00Z')).toBe('2027-01-15T00:00');
+  });
+});

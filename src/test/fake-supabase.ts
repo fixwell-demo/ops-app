@@ -1,0 +1,92 @@
+import { vi } from 'vitest';
+import type { Role } from '@/lib/auth/session';
+import type { createClient } from '@/lib/supabase/server';
+
+export const COMPANY_ID = '11111111-0000-4000-8000-000000000000';
+
+export type Result = { data: unknown; error: { code: string; message: string } | null };
+type Operation = 'select' | 'insert' | 'update' | 'delete';
+export type Query = {
+  table: string;
+  operation: Operation;
+  values?: unknown;
+  filters: Record<string, unknown>;
+};
+
+/**
+ * A stand-in for the session client. It provides the source of the session, so the real
+ * requireRole decides, and records every query an action makes after that.
+ */
+export function fakeSupabase(role: Role | null) {
+  const queries: Query[] = [];
+  const results = new Map<string, Result>();
+
+  function from(table: string) {
+    const query: Query = { table, operation: 'select', filters: {} };
+    let isSessionLookup = false;
+
+    const settle = (): Result => {
+      if (isSessionLookup) {
+        return {
+          data: role && {
+            company_id: COMPANY_ID,
+            role,
+            display_name: 'Someone',
+            companies: { name: 'A company' },
+          },
+          error: null,
+        };
+      }
+      queries.push(query);
+      return results.get(`${table}.${query.operation}`) ?? { data: null, error: null };
+    };
+    const write = (operation: Operation, values?: unknown) => {
+      query.operation = operation;
+      query.values = values;
+      return builder;
+    };
+    const builder = {
+      select: (columns?: string) => {
+        if (columns?.includes('companies(')) isSessionLookup = true;
+        return builder;
+      },
+      insert: (values: unknown) => write('insert', values),
+      update: (values: unknown) => write('update', values),
+      delete: () => write('delete'),
+      eq: (column: string, value: unknown) => {
+        query.filters[column] = value;
+        return builder;
+      },
+      order: () => builder,
+      limit: () => builder,
+      single: async () => settle(),
+      maybeSingle: async () => settle(),
+      then: (resolve: (result: Result) => unknown) => Promise.resolve(settle()).then(resolve),
+    };
+    return builder;
+  }
+
+  const client = {
+    auth: {
+      getClaims: async () => ({
+        data: role ? { claims: { sub: 'user-1' } } : null,
+        error: null,
+      }),
+    },
+    from: vi.fn(from),
+  };
+
+  return {
+    client: client as unknown as Awaited<ReturnType<typeof createClient>>,
+    queries,
+    writes: () => queries.filter((query) => query.operation !== 'select'),
+    respond: (key: `${string}.${Operation}`, result: Partial<Result>) =>
+      results.set(key, { data: null, error: null, ...result }),
+  };
+}
+
+export function formData(fields: Record<string, string>): FormData {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) form.set(key, value);
+  return form;
+}

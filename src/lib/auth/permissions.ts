@@ -30,6 +30,11 @@ export function can(role: Role, action: Action): boolean {
   return ALLOWED[role].includes(action);
 }
 
+/** The roles to hand to requireRole for an action. */
+export function rolesWith(action: Action): Role[] {
+  return (Object.keys(ALLOWED) as Role[]).filter((role) => can(role, action));
+}
+
 export const ROLE_LABELS: Record<Role, string> = {
   admin: 'Admin',
   manager: 'Manager',

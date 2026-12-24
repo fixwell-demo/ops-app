@@ -96,7 +96,11 @@ function DemoLogins({ next }: { next?: string }) {
           <h3 className="font-semibold text-accent">{company.name}</h3>
           <ul className="mt-2 divide-y divide-slate-200">
             {company.accounts.map((account) => (
-              <li key={account.email} className="flex items-center justify-between gap-3 py-2">
+              // The button moves under the text rather than squeezing the address.
+              <li
+                key={account.email}
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2"
+              >
                 <div className="min-w-0">
                   <p className="text-sm font-medium">{account.role}</p>
                   <p className="text-sm break-words text-slate-600">
@@ -128,8 +132,8 @@ function DemoLogins({ next }: { next?: string }) {
 export function LoginForms({ next }: { next?: string }) {
   return (
     <div className="mt-6 grid items-start gap-6 md:grid-cols-2">
-      <PasswordForm next={next} />
       <DemoLogins next={next} />
+      <PasswordForm next={next} />
     </div>
   );
 }
