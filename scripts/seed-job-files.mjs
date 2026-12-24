@@ -170,11 +170,18 @@ export async function seed(connect, print) {
   return failures;
 }
 
-async function main() {
-  const [url, key] = await readSettings();
-  const connect = async (company) => {
+/**
+ * How `seed` signs a company's dispatcher in: on a client that keeps the session in memory.
+ *
+ * @param {string} url
+ * @param {string} key the publishable key
+ * @param {{ fetch?: typeof fetch }} [global] options of the client's requests
+ */
+export function connector(url, key, global) {
+  return async (company) => {
     const supabase = createClient(url, key, {
       auth: { persistSession: false, autoRefreshToken: false },
+      global,
     });
     const { data, error } = await supabase.auth.signInWithPassword({
       email: `${company}.dispatcher@example.com`,
@@ -188,7 +195,11 @@ async function main() {
       signOut: () => supabase.auth.signOut({ scope: 'local' }),
     };
   };
-  const failures = await seed(connect, (line) => console.log(line));
+}
+
+async function main() {
+  const [url, key] = await readSettings();
+  const failures = await seed(connector(url, key), (line) => console.log(line));
   if (failures > 0) {
     console.error(`${failures} of ${SAMPLES.length} sample files failed`);
     process.exitCode = 1;
