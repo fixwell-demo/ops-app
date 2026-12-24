@@ -1,6 +1,6 @@
 -- Schema-wide rules, so that a table or view added later cannot silently skip them.
 begin;
-select plan(64);
+select plan(70);
 select tests.create_fixture();
 
 create function pg_temp.tables_without_rls() returns setof text language sql as $$
@@ -44,14 +44,32 @@ $$;
 --   decide_reply_draft: it is the only write path for decisions and the outbox, so no API role
 --   holds a write grant on those tables; it answers only admins and managers of the company
 --   that owns the draft (110_reply_drafts).
+--   log_isolation_check: the run log takes no writes through the API; it admits only admins and
+--   managers, takes six bounded integers, writes the text itself and once a minute per company
+--   at most (140_demo_runs).
+--   demo_runs_for: see definer_functions_for_anon.
 create function pg_temp.definer_functions_for_signed_in() returns setof text
 language sql as $$
-  values ('public.decide_reply_draft(uuid,public.draft_status,text,text,text)')
+  values ('public.decide_reply_draft(uuid,public.draft_status,text,text,text)'),
+    ('public.log_isolation_check(jsonb,integer)'),
+    ('public.demo_runs_for(text)')
+$$;
+
+-- Security definer functions that anonymous visitors may call, by signature.
+--   demo_runs_for: it is the only way to read the run log, which holds masked text alone and
+--   gives no API role a grant on the table; it takes a skill and returns 50 rows at most
+--   (140_demo_runs).
+create function pg_temp.definer_functions_for_anon() returns setof text
+language sql as $$
+  values ('public.demo_runs_for(text)')
 $$;
 
 -- Exemptions are by signature, so that an overload is still reported. ingest_inquiry_event is in
 -- public because the API exposes only that schema, and is security definer so that the service
--- role needs no right to write the delivery log. The next guard limits who may call both kinds.
+-- role needs no right to write the delivery log. reset_demo is there for the server's nightly
+-- reset: it rewrites every company and the demo accounts, which no grant of the service role
+-- covers, and the service role alone may call it (130_reset_demo). The next guard limits who
+-- may call each kind.
 create function pg_temp.functions_bypassing_rls() returns setof text language sql as $$
   select p.proname::text from pg_temp.public_functions() p
   where p.prosecdef
@@ -60,7 +78,9 @@ create function pg_temp.functions_bypassing_rls() returns setof text language sq
       from (
         select pg_temp.definer_functions_for_signed_in()
         union all
-        select 'public.ingest_inquiry_event(text,uuid,text,text,jsonb,jsonb)'
+        select 'public.ingest_inquiry_event(text,uuid,text,text,jsonb,jsonb,integer)'
+        union all
+        select 'public.reset_demo()'
       ) exempt(signature)
       where to_regprocedure(exempt.signature)::oid = p.oid)
 $$;
@@ -77,13 +97,22 @@ language sql as $$
       and exists (
         select 1 from pg_temp.definer_functions_for_signed_in() allowed(signature)
         where to_regprocedure(allowed.signature)::oid = p.oid))
+    and not (
+      a.grantee = 'anon'::regrole
+      and exists (
+        select 1 from pg_temp.definer_functions_for_anon() allowed(signature)
+        where to_regprocedure(allowed.signature)::oid = p.oid))
 $$;
 
 -- An allow-listed function that is missing, or could be tricked by the caller's search_path.
 create function pg_temp.unsafe_definer_functions_for_signed_in() returns setof text
 language sql as $$
   select allowed.signature
-  from pg_temp.definer_functions_for_signed_in() allowed(signature)
+  from (
+    select pg_temp.definer_functions_for_signed_in()
+    union
+    select pg_temp.definer_functions_for_anon()
+  ) allowed(signature)
   left join pg_proc p on p.oid = to_regprocedure(allowed.signature)::oid
   where not coalesce(p.proconfig @> array['search_path=""'], false)
 $$;
@@ -94,8 +123,11 @@ create function pg_temp.functions_with_search_path() returns setof text language
 $$;
 
 create function pg_temp.functions_open_to_anon() returns setof text language sql as $$
-  select proname::text from pg_temp.public_functions()
-  where has_function_privilege('anon', oid, 'execute')
+  select p.proname::text from pg_temp.public_functions() p
+  where has_function_privilege('anon', p.oid, 'execute')
+    and not exists (
+      select 1 from pg_temp.definer_functions_for_anon() allowed(signature)
+      where to_regprocedure(allowed.signature)::oid = p.oid)
 $$;
 
 -- storage.objects is not this project's table: every bucket shares it and anon holds grants on it.
@@ -122,7 +154,7 @@ $$;
 
 select has_table('public'::name, t::name, 'table public.' || t || ' exists')
 from unnest(array['companies', 'memberships', 'inquiries', 'jobs', 'inbound_events',
-  'reply_drafts', 'outbox', 'job_files']) t;
+  'reply_drafts', 'outbox', 'job_files', 'demo_runs']) t;
 
 select is_empty('select pg_temp.tables_without_rls()',
   'every table in schema public has row-level security enabled');
@@ -141,13 +173,13 @@ select is_empty('select pg_temp.functions_bypassing_rls()',
   'every function in schema public runs with the rights of its caller, bar the named exemption');
 select is_empty('select pg_temp.definer_functions_beyond_service_role()',
   'every security definer function in schema public is executable by the service role only, '
-    || 'bar signed-in users on the allow-listed ones');
+    || 'bar signed-in users and anonymous visitors on the allow-listed ones');
 select is_empty('select pg_temp.unsafe_definer_functions_for_signed_in()',
   'every allow-listed security definer function exists and has an empty search_path');
 select is_empty('select pg_temp.functions_with_search_path()',
   'every function in schema public has an empty search_path');
 select is_empty('select pg_temp.functions_open_to_anon()',
-  'an anonymous visitor cannot execute any function in schema public');
+  'an anonymous visitor cannot execute any function in schema public, bar the allow-listed one');
 
 -- Exact grants, including none of truncate, references or trigger.
 select table_privs_are('public', 'companies', 'authenticated', array['SELECT', 'UPDATE'],
@@ -188,6 +220,15 @@ select is_empty(
        unnest(array['authenticated', 'service_role']) r
      where has_any_column_privilege(r, 'public.' || t, 'insert, update') $$,
   'no API role may write even a single column of a draft or an outbox row');
+
+-- The run log is written by the database alone and read through demo_runs_for.
+select table_privs_are('public', 'demo_runs', 'authenticated', array[]::text[],
+  'signed-in users hold nothing on demo_runs');
+select table_privs_are('public', 'demo_runs', 'service_role', array['SELECT'],
+  'the service_role role may only select demo_runs');
+select ok(not has_any_column_privilege(r, 'public.demo_runs', 'select, insert, update'),
+  'the ' || r || ' role cannot reach even a single column of the run log')
+from unnest(array['anon', 'authenticated']) r;
 
 -- A file is added and removed, never changed.
 select table_privs_are('public', 'job_files', 'authenticated',
@@ -242,6 +283,7 @@ create function public.guard_probe_signed_in() returns int
 grant execute on function public.guard_probe_signed_in() to authenticated;
 grant execute on function
   public.decide_reply_draft(uuid, public.draft_status, text, text, text) to anon;
+grant execute on function public.reset_demo() to authenticated;
 
 select ok('guard_probe' in (select pg_temp.tables_without_rls()),
   'the guard reports a new table without row-level security');
@@ -264,6 +306,8 @@ select ok('guard_probe_signed_in' in (select pg_temp.definer_functions_beyond_se
   'the guard reports a security definer function for signed-in users that is not allow-listed');
 select ok('decide_reply_draft' in (select pg_temp.definer_functions_beyond_service_role()),
   'the guard still reports an allow-listed function that another role may execute');
+select ok('reset_demo' in (select pg_temp.definer_functions_beyond_service_role()),
+  'the guard reports reset_demo once another role than the service role may execute it');
 
 create policy guard_probe_any_bucket on storage.objects for select to authenticated using (true);
 create policy guard_probe_either on storage.objects for select to authenticated
