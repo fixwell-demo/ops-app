@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createReport,
   DEMO_ACCOUNTS,
@@ -9,6 +9,7 @@ import {
   Failed,
   formatLine,
   joinRefusalOf,
+  judgeChange,
   readEnv,
   refusalOf,
   redact,
@@ -227,6 +228,42 @@ describe('ensureStatus', () => {
     [0, 'broadcast: no answer, not 202'],
   ])('fails on %i', (status, detail) => {
     expect(() => ensureStatus('broadcast', status, 202)).toThrow(new Failed(detail));
+  });
+});
+
+describe('judgeChange', () => {
+  const unchanged = async () => {};
+  const changed = async () => {
+    throw new Failed('email changed');
+  };
+
+  it('passes an accepted change that left the account as it was', async () => {
+    await expect(judgeChange('email', 200, unchanged)).resolves.toBe(
+      'accepted, unchanged afterwards',
+    );
+  });
+
+  it('fails an accepted change that changed the account', async () => {
+    await expect(judgeChange('email', 200, changed)).rejects.toThrow(new Failed('email changed'));
+  });
+
+  it.each([400, 500])('skips an email change answered %i, having looked', async (status) => {
+    const looked = vi.fn(unchanged);
+
+    await expect(judgeChange('email', status, looked)).rejects.toThrow(
+      new Skipped(`auth service answered ${status}; the freeze trigger was not exercised`),
+    );
+    expect(looked).toHaveBeenCalledOnce();
+  });
+
+  it('fails a refused email change that changed the account all the same', async () => {
+    await expect(judgeChange('email', 500, changed)).rejects.toThrow(new Failed('email changed'));
+  });
+
+  it.each(['password', 'metadata'] as const)('requires 200 of the change of %s', async (what) => {
+    await expect(judgeChange(what, 500, unchanged)).rejects.toThrow(
+      new Failed(`the change of ${what}: 500, not 200`),
+    );
   });
 });
 

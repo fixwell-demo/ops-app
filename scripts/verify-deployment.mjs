@@ -135,6 +135,24 @@ export function ensureStatus(what, status, expected) {
   ensure(status === expected, `${what}: ${status || 'no answer'}, not ${expected}`);
 }
 
+/**
+ * What an attempt to change a demo account showed. It has to be accepted for the database to have
+ * undone it. A change of email also sends a message, so without a mailer it is answered with an
+ * error and shows nothing: a skip, provided the account is as it was.
+ *
+ * @param {'password' | 'email' | 'metadata'} what
+ * @param {number} status the answer to the change
+ * @param {() => Promise<void>} ensureUnchanged throws `Failed` if the account is not as it was
+ */
+export async function judgeChange(what, status, ensureUnchanged) {
+  if (what !== 'email') ensureStatus(`the change of ${what}`, status, 200);
+  await ensureUnchanged();
+  if (status !== 200) {
+    throw new Skipped(`auth service answered ${status}; the freeze trigger was not exercised`);
+  }
+  return 'accepted, unchanged afterwards';
+}
+
 /** @param {'ok' | 'FAIL' | 'skip'} status */
 export const formatLine = (status, name, detail = '') =>
   `${status.padEnd(4)}  ${name}  ${detail}`.trimEnd();
@@ -353,20 +371,19 @@ async function accountChangeChecks({ check }, context, enabled) {
       const user = userWith(own.token);
       const before = await user('GET');
       ensureStatus('reading the user', before.status, 200);
-      // Accepted by the service and undone by the database. Refused, it never got that far.
       const answer = await user('PUT', change(`verify-${randomUUID()}`));
-      ensureStatus(`the change of ${what}`, answer.status, 200);
-      const after = await user('GET');
-      ensureStatus('reading the user back', after.status, 200);
-      for (const field of ['email', 'phone', 'new_email', 'new_phone', 'user_metadata']) {
-        ensure(
-          JSON.stringify(after.body[field]) === JSON.stringify(before.body[field]),
-          `${field} changed`,
-        );
-      }
-      // The published password still signs in.
-      await context.signIn(CHANGED_ACCOUNT);
-      return 'accepted, unchanged afterwards';
+      return judgeChange(what, answer.status, async () => {
+        const after = await user('GET');
+        ensureStatus('reading the user back', after.status, 200);
+        for (const field of ['email', 'phone', 'new_email', 'new_phone', 'user_metadata']) {
+          ensure(
+            JSON.stringify(after.body[field]) === JSON.stringify(before.body[field]),
+            `${field} changed`,
+          );
+        }
+        // The published password still signs in.
+        await context.signIn(CHANGED_ACCOUNT);
+      });
     });
   }
   // The checks after these must not use a session from before the change.

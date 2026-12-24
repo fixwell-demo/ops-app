@@ -155,10 +155,11 @@ They run only when asked: `npm run verify:deployment -- --account-changes`, or
 `VERIFY_ACCOUNT_CHANGES=1`. The rollout workflow asks on a run with `seed=true` (a fresh
 project nobody is using yet); CI does not.
 
-Each passes only if the service accepts the request (200) and nothing changes. The email check
-needs the service to send its confirmation message: where it cannot send one (the local stack
-started by `npm run stack:start`, or a project without a mail provider for that address), it
-answers with an error and the check fails, because the protection was not exercised.
+Each passes only if the service accepts the request (200) and nothing changes. The email change
+also has the service send a confirmation message: where it cannot (the local stack started by
+`npm run stack:start`, or a project without a mail provider for that address), it answers with
+an error. That line is then `skip`, the database's protection not having been exercised, as long
+as the email is unchanged and the published password still signs in; otherwise it is `FAIL`.
 
 ## 8. Keep it in step (laptop)
 
