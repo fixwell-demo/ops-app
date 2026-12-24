@@ -42,6 +42,10 @@ jobs:
       - run: npm ci
       - run: npm run db:start
       - run: npm run test:db
+      - name: Generated database types are up to date
+        run: |
+          npm run gen:types
+          git diff --exit-code -- src/lib/database.types.ts
 
   e2e:
     runs-on: ubuntu-latest
@@ -54,6 +58,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      - run: npm run stack:start
+      - run: npm run env:local
       - run: npm run test:e2e
       - uses: actions/upload-artifact@v7
         if: failure()

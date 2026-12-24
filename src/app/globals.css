@@ -10,3 +10,10 @@
     outline-offset: 2px;
   }
 }
+
+/* Room for the app's bottom navigation on phones, so it never covers the end of a page. */
+@media (width < 48rem) {
+  body:has([data-bottom-nav]) {
+    padding-bottom: calc(4rem + env(safe-area-inset-bottom));
+  }
+}

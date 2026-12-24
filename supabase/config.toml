@@ -207,8 +207,11 @@ email_sent = 2
 sms_sent = 30
 # Number of anonymous sign-ins that can be made per hour per IP address. Requires enable_anonymous_sign_ins = true.
 anonymous_users = 30
-# Number of sessions that can be refreshed in a 5 minute interval per IP address.
-token_refresh = 150
+# In this auth version this bounds session refreshes and password sign-ins together, per caller
+# address, and every call comes from the app server, so all visitors share it. The auth service
+# allows token_refresh / 300 requests per second, with a burst of 30: 1500 is 5 per second.
+# The app limits refreshes and sign-ins per visitor.
+token_refresh = 1500
 # Number of sign up and sign-in requests that can be made in a 5 minute interval per IP address (excludes anonymous users).
 sign_in_sign_ups = 30
 # Number of OTP / Magic link verifications that can be made in a 5 minute interval per IP address.

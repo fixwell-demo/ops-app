@@ -45,8 +45,9 @@ insert into seed_users values
    'harbourline.tech2@example.com', 'technician', 'Jules Mbeki');
 
 -- The token columns must be empty strings: the auth service cannot read a null in them.
--- "demo" in the app metadata locks the credentials, contact details and metadata of the account
--- (see the protect_demo_logins migration), because visitors share these logins.
+-- "demo" in the app metadata locks the credentials, contact details, metadata and identities of
+-- the account, because visitors share these logins (see the protect_demo_logins and
+-- protect_demo_identities migrations). It is set after the identities: a marked account gains none.
 insert into auth.users (
   instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
   confirmation_token, recovery_token, email_change_token_new, email_change,
@@ -59,7 +60,7 @@ select
     extensions.gen_salt('bf', 10)),
   now(),
   '', '', '', '',
-  '{"provider": "email", "providers": ["email"], "demo": true}', '{}', now(), now()
+  '{"provider": "email", "providers": ["email"]}', '{}', now(), now()
 from seed_users u;
 
 insert into auth.identities (
@@ -71,6 +72,9 @@ select
     'phone_verified', false),
   now(), now()
 from seed_users u;
+
+update auth.users set raw_app_meta_data = raw_app_meta_data || '{"demo": true}'
+where id in (select id from seed_users);
 
 insert into public.memberships (company_id, user_id, role, display_name)
 select u.company_id, u.id, u.role, u.display_name

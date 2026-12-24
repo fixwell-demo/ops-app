@@ -71,7 +71,7 @@ describe('command line', () => {
 
   it('covers the four server-only variables', () => {
     expect(SERVER_ONLY_ENV).toEqual([
-      'SUPABASE_SERVICE_ROLE_KEY',
+      'SUPABASE_SECRET_KEY',
       'STRIPE_SECRET_KEY',
       'STRIPE_WEBHOOK_SECRET',
       'INBOUND_HMAC_SECRET',
