@@ -118,6 +118,38 @@ describe('run', () => {
     expect(lines.join('\n')).not.toContain('notarealkey');
   });
 
+  // Made-up account ids would be stored where every reset keeps them.
+  it.each(['127.0.0.1', 'localhost', 'host.docker.internal'])(
+    'refuses a mock Stripe (%s) with a database that is not local',
+    async (host) => {
+      const { deps, lines } = fakes();
+
+      expect(await run({ ...ENV, STRIPE_API_HOST: host }, deps)).toBe(1);
+      expect(deps.createStripe).not.toHaveBeenCalled();
+      expect(deps.createAdmin).not.toHaveBeenCalled();
+      expect(lines).toEqual([
+        'refused: a mock Stripe host (STRIPE_API_HOST) only goes with a local database (SUPABASE_URL)',
+      ]);
+    },
+  );
+
+  it('takes a mock with a local database', async () => {
+    const { deps } = fakes();
+    const env = { ...ENV, SUPABASE_URL: 'http://127.0.0.1:54321', STRIPE_API_HOST: '127.0.0.1' };
+
+    expect(await run(env, deps)).toBe(0);
+  });
+
+  it('refuses a Stripe host that is neither Stripe nor on this machine', async () => {
+    const { deps, lines } = fakes();
+
+    expect(await run({ ...ENV, STRIPE_API_HOST: 'evil.example' }, deps)).toBe(1);
+    expect(deps.createStripe).not.toHaveBeenCalled();
+    expect(lines).toEqual([
+      'refused: STRIPE_API_HOST has to be a loopback address or host.docker.internal',
+    ]);
+  });
+
   it('asks a local stack for its secret key when none is given', async () => {
     const { deps } = fakes();
     const localSecretKey = vi.fn(() => 'local-secret-not-real');
@@ -166,6 +198,11 @@ describe('the key guard of the script and of the app', () => {
     ['anything', '127.0.0.1'],
     ['anything', 'api.stripe.com'],
     ['anything', ''],
+    [key('sk', 'test'), 'api.stripe.com'],
+    [key('sk', 'test'), 'evil.example'],
+    ['anything', 'host.docker.internal'],
+    ['anything', 'localhost'],
+    ['anything', '::1'],
     ['', '127.0.0.1'],
   ])('agree on %#', (secretKey, host) => {
     vi.stubEnv('STRIPE_SECRET_KEY', secretKey);

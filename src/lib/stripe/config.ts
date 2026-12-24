@@ -14,6 +14,9 @@ export type StripeConfig = {
 
 const STRIPE_HOST = 'api.stripe.com';
 const DEFAULT_MOCK_PORT = 12111;
+// The only places a mock may be: this machine, or the Docker host seen from a container. The
+// key is never sent to another host because of a setting.
+const MOCK_HOST = /^(localhost|host\.docker\.internal|::1|127(\.\d{1,3}){3})$/;
 
 /** An address of its own that takes no money: anything but Stripe's. */
 export const isMocked = (apiHost: StripeApiHost | undefined): boolean =>
@@ -62,12 +65,16 @@ export function stripeConfig(): StripeConfig | null {
 
   const { STRIPE_API_HOST: host, APP_URL } = parsed.data;
   const mocked = host !== undefined && host !== STRIPE_HOST;
+  if (mocked && !MOCK_HOST.test(host)) {
+    return report('STRIPE_API_HOST', 'not a loopback address or host.docker.internal');
+  }
   if (!keyAllowed(secretKey, mocked)) return report('STRIPE_SECRET_KEY', 'not a test key');
 
   return {
     secretKey,
     appUrl: new URL(APP_URL).origin,
-    ...(host !== undefined && {
+    // Stripe's own address is left to the SDK: the port and protocol are those of a mock.
+    ...(mocked && {
       apiHost: {
         host,
         port: parsed.data.STRIPE_API_PORT,

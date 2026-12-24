@@ -182,4 +182,10 @@ describe('safeCheckoutUrl', () => {
     );
     expect(safeCheckoutUrl('http://127.0.0.1:9999/pay/x', mock)).toBeNull();
   });
+
+  it('takes a mock at an IPv6 loopback address', () => {
+    const url = 'http://[::1]:12111/pay/x';
+
+    expect(safeCheckoutUrl(url, { host: '::1', port: 12111, protocol: 'http' })).toBe(url);
+  });
 });

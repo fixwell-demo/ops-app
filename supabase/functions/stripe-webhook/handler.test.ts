@@ -119,7 +119,8 @@ describe('a verified event', () => {
       const { handler, deliver, log } = setup({ applyEvent });
 
       expect(await answer(await handler(request()))).toEqual([200, { received: true, outcome }]);
-      expect(deliver).toHaveBeenCalledTimes(outcome === 'applied' ? 1 : 0);
+      // Whatever became of this one, a delivery that failed earlier gets its next try.
+      expect(deliver).toHaveBeenCalledTimes(1);
       const level = ['mismatch', 'out_of_order'].includes(outcome) ? 'warn' : 'info';
       expect(log.mock.calls).toEqual([
         [

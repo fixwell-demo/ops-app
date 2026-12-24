@@ -77,6 +77,42 @@ describe('stripeConfig', () => {
     });
   });
 
+  it.each(['127.0.0.1', '127.1.2.3', 'localhost', '::1', 'host.docker.internal'])(
+    'honours a mock on this machine (%s)',
+    async (host) => {
+      set({ STRIPE_SECRET_KEY: 'anything', STRIPE_API_HOST: host });
+
+      expect((await config())?.apiHost?.host).toBe(host);
+    },
+  );
+
+  // A stray setting must not send the key anywhere else.
+  it.each([
+    'evil.example',
+    '203.0.113.5',
+    '10.0.0.1',
+    'localhost.evil.example',
+    '127.0.0.1.evil.example',
+    'api.stripe.com.evil.example',
+    '0.0.0.0',
+  ])('refuses the host %s, naming the variable and not the value', async (host) => {
+    set({ STRIPE_SECRET_KEY: key('sk', 'test'), STRIPE_API_HOST: host });
+
+    expect(await config()).toBeNull();
+    expect(String(logged.mock.calls[0])).toContain('STRIPE_API_HOST');
+    expect(String(logged.mock.calls[0])).not.toContain(host);
+  });
+
+  // Else the port and protocol meant for a mock would be used on the way to Stripe.
+  it("takes Stripe's own address as if it were not set", async () => {
+    set({ STRIPE_SECRET_KEY: key('sk', 'test'), STRIPE_API_HOST: 'api.stripe.com' });
+
+    expect(await config()).toEqual({
+      secretKey: key('sk', 'test'),
+      appUrl: 'http://localhost:3100',
+    });
+  });
+
   it.each([
     ['sk', ''],
     ['rk', ''],

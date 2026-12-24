@@ -14,6 +14,8 @@ import { createClient } from '@supabase/supabase-js';
 import Stripe from 'stripe';
 
 const STRIPE_HOST = 'api.stripe.com';
+// As src/lib/stripe/config.ts: a mock may only be on this machine.
+const MOCK_HOST = /^(localhost|host\.docker\.internal|::1|127(\.\d{1,3}){3})$/;
 // The platform and its accounts have to be in the same region for a destination charge without
 // `on_behalf_of`. With the IBAN of Stripe's testing page for that country.
 const COUNTRY = 'DE';
@@ -30,10 +32,11 @@ export function stripeSettings(env) {
   const host = env.STRIPE_API_HOST || undefined;
   const mocked = host !== undefined && host !== STRIPE_HOST;
   if (!secretKey || /^(sk|rk)_live_/.test(secretKey)) return null;
+  if (mocked && !MOCK_HOST.test(host)) return null;
   if (!mocked && !secretKey.startsWith('sk_test_')) return null;
   return {
     secretKey,
-    ...(host && {
+    ...(mocked && {
       apiHost: {
         host,
         port: Number(env.STRIPE_API_PORT || 12111),
@@ -112,6 +115,11 @@ const defaults = {
 /** @returns {Promise<number>} the exit code */
 export async function run(env, deps = {}) {
   const { createStripe, createAdmin, localSecretKey, print } = { ...defaults, ...deps };
+  const host = env.STRIPE_API_HOST;
+  if (host && host !== STRIPE_HOST && !MOCK_HOST.test(host)) {
+    print('refused: STRIPE_API_HOST has to be a loopback address or host.docker.internal');
+    return 1;
+  }
   const settings = stripeSettings(env);
   if (!settings) {
     print('refused: STRIPE_SECRET_KEY has to be a test mode key (sk_test_)');
@@ -122,6 +130,14 @@ export async function run(env, deps = {}) {
     env.SUPABASE_SECRET_KEY || (url && isLocal(url) ? localSecretKey() : undefined);
   if (!url || !supabaseKey) {
     print('refused: SUPABASE_URL and SUPABASE_SECRET_KEY are needed');
+    return 1;
+  }
+
+  // A mock makes up its account ids, and every reset keeps them: never into a hosted database.
+  if (settings.apiHost && !isLocal(url)) {
+    print(
+      'refused: a mock Stripe host (STRIPE_API_HOST) only goes with a local database (SUPABASE_URL)',
+    );
     return 1;
   }
 

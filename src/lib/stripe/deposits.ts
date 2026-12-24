@@ -116,7 +116,8 @@ export function safeCheckoutUrl(
   const url = new URL(value);
   if (url.username || url.password) return null;
   if (url.origin === `https://${CHECKOUT_HOST}`) return value;
-  return mock && url.origin === new URL(`${mock.protocol}://${mock.host}:${mock.port}`).origin
-    ? value
-    : null;
+  if (!mock) return null;
+  // An IPv6 address stands in brackets in a URL.
+  const host = mock.host.includes(':') ? `[${mock.host}]` : mock.host;
+  return url.origin === new URL(`${mock.protocol}://${host}:${mock.port}`).origin ? value : null;
 }

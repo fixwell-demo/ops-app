@@ -136,12 +136,12 @@ async function receive(request: Request, deps: HandlerDeps): Promise<Result> {
   // 200 whatever became of it: what will never apply must not be sent again.
   const outcome = applied.data;
   const result: Result = { status: 200, body: { received: true, outcome }, outcome, ...named };
-  if (outcome === 'applied') {
-    try {
-      deps.deliver();
-    } catch {
-      return { ...result, code: 'delivery_not_started' };
-    }
+  // Whatever the outcome: there is no scheduled drain, so every verified event is also the next
+  // try for a delivery that failed. The answer does not wait for it.
+  try {
+    deps.deliver();
+  } catch {
+    return { ...result, code: 'delivery_not_started' };
   }
   return result;
 }
