@@ -191,8 +191,9 @@ refuses a live event.
    | Your account | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded` |
    | Connected accounts (Connect) | `payout.paid`, `payout.failed`, `payout.canceled` |
 
-   Each endpoint has its own signing secret. Without the second one no payout is ever
-   confirmed.
+   Each endpoint has its own [signing secret](https://docs.stripe.com/connect/webhooks), and
+   both are needed: one for the platform's events and one for those of the connected accounts.
+   Without the second one no payout is ever confirmed.
 3. **Laptop**: give the signing secrets to GitHub and roll out. They become function secrets;
    the web app never has them.
 
@@ -203,8 +204,10 @@ refuses a live event.
    ```
 
 4. **Server**: add `STRIPE_SECRET_KEY=` with the test key to `/opt/fixwell/ops-app/.env`
-   (nothing else of Stripe belongs there), then re-run the deploy job as in step 6.
+   (nothing else of Stripe belongs there: the Compose file blanks the `STRIPE_API_*` settings,
+   which are for the mock), then re-run the deploy job as in step 6.
 5. **Laptop**: give every subcontractor a test connected account. The nightly reset keeps them.
+   With `STRIPE_API_HOST` set, the script refuses any database that is not local.
 
    ```sh
    export SUPABASE_URL=https://<project ref>.supabase.co
@@ -218,9 +221,25 @@ refuses a live event.
 **Events for the automation project** (`contracts/deposit.paid.json`): set
 `AUTOMATION_WEBHOOK_URL` (https) and `OUTBOUND_HMAC_SECRET` (`openssl rand -hex 32`, the same
 value at the receiver) as secrets of the environment in the same way, and roll out. With either
-missing, events wait in the database. They are sent after an applied Stripe event, so after a
-failed delivery the next try waits for the next such event; after five tries an event is
-`failed`.
+missing, events wait in the database. There is no scheduled drain yet: they are sent after a
+verified Stripe event, so after a failed delivery the next try waits for the next such event;
+after five tries an event is `failed`.
+
+**Trying a payment**: pay with the test card `4000 0000 0000 0077` (international:
+`4000 0037 2000 0278`), whose funds Stripe
+[adds to the available balance at once](https://docs.stripe.com/testing#available-balance).
+With other test cards, **Release payout** answers that the funds are not available on the
+subcontractor's balance yet until Stripe has settled them. Neither has been tried here
+against a Stripe account.
+
+**Refunds** are made by an operator in Stripe. For a destination charge, create the refund with
+`reverse_transfer=true` (takes the money back from the connected account) and
+`refund_application_fee=true` (returns the platform's fee):
+[issue refunds](https://docs.stripe.com/connect/destination-charges#issue-refunds). A full
+refund blocks every later payout in this app. Partial refunds and disputes are out of scope.
+
+**`paid_late`**: the job page says that a payment arrived after its request was closed. Refund
+it in the same way. No webhook warning is logged for it.
 
 Removing a GitHub secret does not remove the function's: use `npx supabase secrets unset`.
 

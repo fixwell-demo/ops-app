@@ -143,9 +143,31 @@ It runs against Stripe's mock server (`stripe-mock`) and locally signed events: 
 
 - No Stripe id comes from an API caller. The server creates every Checkout Session and payout from the stored deposit and stamps the deposit's id into it.
 - Events are verified, then matched on that stamp plus account, amount and currency, and are idempotent on the event id. Only they mark a deposit paid or paid out.
-- A release is reserved in the database before the payout is created. A full refund blocks every later payout; after a release, the money already sent is for an operator to recover.
-- Limits: 5.00 to 500.00 EUR, one deposit in progress per job, 20 requests per company a day. A job with a deposit cannot be deleted.
-- Out of scope: disputes, partial refunds (ignored), real money.
+- A release is reserved in the database before the payout is created. Before paying, the server asks Stripe whether the charge was refunded, whether this attempt's payout exists already and whether the balance covers it.
+- **Cancel** ends the Checkout Session at Stripe, and Stripe's event closes the deposit. When Stripe does not answer, nothing changes. A session lives 24 hours; from 23 hours after the request Stripe is no longer asked, and the database closes the request from 24 hours and 5 minutes.
+- A payment that arrives after its request was closed is recorded as `paid_late`: it is never paid out, the job can take a new request, and an operator refunds it.
+- Outbound events have no scheduled drain yet: a failed delivery is retried on the next Stripe event, up to five tries.
+
+### Paying in test mode
+
+Once a Stripe test account is connected, pay with `4000 0000 0000 0077` (or `4000 0037 2000 0278`, the international one): Stripe's [testing page](https://docs.stripe.com/testing#available-balance) says these add the funds to the available balance at once. With other test cards the funds stay pending for a while, and **Release payout** answers that they are not available on the subcontractor's balance yet.
+
+### Refunds
+
+There is no refund button: an operator refunds in Stripe. For a destination charge the refund has to [reverse the transfer](https://docs.stripe.com/connect/destination-charges#issue-refunds) and refund the application fee, the API's `reverse_transfer=true` and `refund_application_fee=true`; without them the subcontractor keeps the money and the platform keeps its fee.
+
+- A full refund blocks every later payout of the deposit and frees its job for a new request.
+- After a release, a payout already sent is for the operator to recover.
+- Partial refunds (ignored) and disputes are out of scope, as is real money.
+
+### Limits and what a demo login can use up
+
+Everyone shares the demo logins, so one visitor's actions are felt by the next, until the nightly reset clears the deposits.
+
+- 5.00 to 500.00 EUR, one deposit in progress per job, 20 requests per company a day. A job with a deposit cannot be deleted.
+- Stripe [keeps the answer to an idempotency key](https://docs.stripe.com/api/idempotent_requests), a refusal included, for 24 hours at least. A payout attempt that Stripe refused is answered the same way for about that long.
+- A Checkout Session opened shortly before the reset outlives its deposit. A payment on it is then ignored.
+
 - Migration: `supabase/migrations/20261224201601_stripe_deposits.sql`. Function: `supabase/functions/stripe-webhook/`. Tests: `supabase/tests/160_deposits.test.sql`, `e2e/deposit.spec.ts` and `e2e/deposit-api.spec.ts`.
 
 To try it locally, run `npm run dev`, request a deposit as a manager, then send its events (`payout.paid` after releasing):
