@@ -14,6 +14,9 @@ const TABLE: [Action, Record<Role, boolean>][] = [
   ['board:read', { admin: true, manager: true, dispatcher: true, technician: false }],
   ['draft:read', { admin: true, manager: true, dispatcher: true, technician: false }],
   ['draft:decide', { admin: true, manager: true, dispatcher: false, technician: false }],
+  ['file:read', { admin: true, manager: true, dispatcher: true, technician: true }],
+  ['file:attach', { admin: true, manager: true, dispatcher: true, technician: true }],
+  ['file:delete', { admin: true, manager: true, dispatcher: false, technician: false }],
 ];
 
 const cases = TABLE.flatMap(([action, roles]) =>

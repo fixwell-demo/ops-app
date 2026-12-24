@@ -89,3 +89,9 @@ export function fromDateTimeInput(value: string): string | null {
     .filter((instant) => wallClock(instant) === wall);
   return new Date(matches.length > 0 ? Math.min(...matches) : wall - before).toISOString();
 }
+
+/** Kilobytes of 1024 bytes, so that the limit of 5 MB reads as 5.0 MB. */
+export function formatFileSize(bytes: number): string {
+  const kilobytes = Math.max(1, Math.round(bytes / 1024));
+  return kilobytes < 1024 ? `${kilobytes} kB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}

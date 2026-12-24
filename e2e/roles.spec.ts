@@ -19,12 +19,14 @@ for (const { account, heading, name, role } of SIGN_INS) {
 }
 
 test('a manager has the delete controls a dispatcher does not', async ({ page }) => {
-  const { inquiryId, jobId } = SEED.fixwell;
+  const { inquiryId } = SEED.fixwell;
+  // A seeded job that `npm run seed:files` gives no file: a job with files cannot be deleted.
+  const jobId = '11111111-2222-4000-8000-000000000003';
   const pages = [
     { path: `/inquiries/${inquiryId}`, heading: 'Avery Pemberton', control: 'Delete inquiry' },
     {
       path: `/jobs/${jobId}`,
-      heading: 'Diagnose washing machine stopping mid cycle',
+      heading: 'Replace stair light fitting',
       control: 'Delete job',
     },
   ];

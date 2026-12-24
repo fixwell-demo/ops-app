@@ -83,6 +83,32 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"job_files": {
+                  Row: {
+                    "company_id": string,"content_type": string,"created_at": string,"id": string,"job_id": string,"object_path": string,"original_name": string,"size_bytes": number,"uploaded_by": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "company_id": string,"content_type": string,"created_at"?: string,"id"?: string,"job_id": string,"object_path": string,"original_name": string,"size_bytes": number,"uploaded_by": string
+                  }
+                  Update: {
+                    "company_id"?: string,"content_type"?: string,"created_at"?: string,"id"?: string,"job_id"?: string,"object_path"?: string,"original_name"?: string,"size_bytes"?: number,"uploaded_by"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "job_files_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "job_files_company_id_job_id_fkey"
+      columns: ["company_id","job_id"]
+isOneToOne: false
+      referencedRelation: "jobs"
+      referencedColumns: ["company_id","id"]
+    }
+                  ]
                 },"jobs": {
                   Row: {
                     "address": string,"assigned_to": string | null,"company_id": string,"created_at": string,"id": string,"inquiry_id": string | null,"notes": string,"scheduled_for": string | null,"service_type": Database["public"]['Enums']["service_type"],"status": Database["public"]['Enums']["job_status"],"title": string,"updated_at": string

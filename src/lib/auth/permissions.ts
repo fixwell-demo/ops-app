@@ -10,7 +10,10 @@ export type Action =
   | 'job:progress'
   | 'board:read'
   | 'draft:read'
-  | 'draft:decide';
+  | 'draft:decide'
+  | 'file:read'
+  | 'file:attach'
+  | 'file:delete';
 
 const OFFICE: readonly Action[] = [
   'inquiry:read',
@@ -20,15 +23,24 @@ const OFFICE: readonly Action[] = [
   'job:progress',
   'board:read',
   'draft:read',
+  'file:read',
+  'file:attach',
 ];
-const EVERYTHING: readonly Action[] = [...OFFICE, 'inquiry:delete', 'job:delete', 'draft:decide'];
+const EVERYTHING: readonly Action[] = [
+  ...OFFICE,
+  'inquiry:delete',
+  'job:delete',
+  'draft:decide',
+  'file:delete',
+];
 
 // Mirrors the row-level security policies, which are what actually enforce it.
 const ALLOWED: Record<Role, readonly Action[]> = {
   admin: EVERYTHING,
   manager: EVERYTHING,
   dispatcher: OFFICE,
-  technician: ['job:read', 'job:progress'],
+  // The row-level rules narrow these to the technician's own jobs.
+  technician: ['job:read', 'job:progress', 'file:read', 'file:attach'],
 };
 
 export function can(role: Role, action: Action): boolean {

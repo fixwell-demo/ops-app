@@ -115,6 +115,21 @@ No reply to a customer is queued until a person approves it (`/approvals`).
 - An approved reply is queued in the `outbox` table. The demo has no mail provider and does not send email.
 - Migration: `supabase/migrations/20261224121203_reply_drafts.sql`. Tests: `supabase/tests/110_reply_drafts.test.sql` and `e2e/approvals.spec.ts`.
 
+## Job files
+
+Photos and PDFs attached to a job, kept in the private Storage bucket `job-files` under `<company id>/<job id>/<file id>.<ext>`.
+
+- Who can see a job can see its files: office roles of the company and the assigned technician. They can also add files unless the job is cancelled.
+- Admins and managers delete any file; an uploader deletes their own while the job is not done.
+- Row-level policies on `job_files` and `storage.objects` enforce this, with every call made in the user's own session.
+- The app takes JPEG, PNG, WebP and PDF, decided by the file's leading bytes, not its name.
+- The type check from the file's bytes runs in the app's upload action. A signed-in user who may attach to a job can also upload through the Storage API directly, where only the declared type and the bucket's limits apply, which is why files are never embedded or served from the app's origin and are always downloaded under a name rebuilt from their type.
+- The app asks for links that last 60 seconds. A user who can read a file can also request a link for it through the Storage API with their own token.
+- A job with files cannot be deleted until they are removed. A user may have at most three unfinished uploads, and can remove their own even on a done job.
+- The app limits each user and address to 10 uploads, 60 links and 30 deletions a minute.
+- Limits: 5 MB per file, 10 files per job, 60 per company until the nightly reset.
+- Migration: `supabase/migrations/20261224125045_job_files.sql`. Tests: `supabase/tests/120_job_files.test.sql`, `e2e/job-files.spec.ts` and `e2e/job-files-api.spec.ts`.
+
 ## Running it locally
 
 Prerequisites: Node 22 and Docker.
@@ -123,6 +138,7 @@ Prerequisites: Node 22 and Docker.
 npm ci
 npm run stack:start   # local Supabase: database, auth, REST, realtime, storage
 npm run env:local     # writes SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to .env.local
+npm run seed:files    # uploads two sample job files per company
 npm run dev
 ```
 
@@ -148,8 +164,9 @@ It covers:
 - pgTAP database tests: every row-level security policy for every role, from both companies
 - Playwright on desktop and on a 375 px phone viewport: sign-in per role, tenant
   isolation, the inquiry-to-job workflow, session protection, the live job board across two
-  sessions and two companies, the approval queue from webhook to decision; and once over
-  plain HTTP, the inbound webhook with bad signatures, replays and concurrent deliveries
+  sessions and two companies, the approval queue from webhook to decision, job files with
+  their type, size and delete rules; and once over plain HTTP, the inbound webhook with bad
+  signatures, replays and concurrent deliveries, and the Storage API with each user's token
 
 ## Configuration
 

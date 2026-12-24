@@ -95,6 +95,10 @@ export async function deleteJob(
     .eq('id', input.data.id)
     .eq('company_id', session.companyId)
     .select('id');
+  // The database keeps a job while it has files: their objects would be left behind.
+  if (error?.code === '23503' && error.message === 'job has files') {
+    return { ok: false, error: "Remove this job's files first." };
+  }
   if (error) return failed('Deleting a job', error);
   if (!data?.length) return NOT_FOUND;
 
