@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DepositRow } from './database';
-import { returnMessage, splitDeposits, statusLabel } from './view';
+import { isRefunded, splitDeposits, statusLabel } from './view';
 
 const deposit = (values: Partial<DepositRow>): DepositRow => ({
   id: 'd1',
@@ -12,6 +12,7 @@ const deposit = (values: Partial<DepositRow>): DepositRow => ({
   status: 'pending',
   stripe_account_id: 'acct_Test1',
   returned_at: null,
+  refunded_at: null,
   created_at: '2027-01-01T00:00:00Z',
   ...values,
 });
@@ -29,6 +30,26 @@ describe('statusLabel', () => {
     ['released', '2027-01-03T00:00:00Z', 'Payout released'],
   ] as const)('says %s (returned: %s) as "%s"', (status, returnedAt, label) => {
     expect(statusLabel(deposit({ status, returned_at: returnedAt }))).toBe(label);
+  });
+});
+
+describe('a refunded deposit', () => {
+  const refunded_at = '2027-01-04T00:00:00Z';
+
+  it.each([
+    ['refunded', 'Refunded'],
+    ['pending', 'Refund recorded'],
+    ['released', 'Refund recorded'],
+    ['paid_out', 'Refund recorded'],
+  ] as const)('with status %s says "%s"', (status, label) => {
+    const one = deposit({ status, refunded_at, returned_at: '2027-01-03T00:00:00Z' });
+
+    expect(statusLabel(one)).toBe(label);
+    expect(isRefunded(one)).toBe(true);
+  });
+
+  it('is told apart from one that was not', () => {
+    expect(isRefunded(deposit({ status: 'paid' }))).toBe(false);
   });
 });
 
@@ -62,27 +83,5 @@ describe('splitDeposits', () => {
       history: [older],
       inProgress: true,
     });
-  });
-});
-
-describe('returnMessage', () => {
-  const waiting = 'Thank you. Waiting for the payment provider to confirm.';
-  const notPaid = 'The payment was not completed.';
-
-  it.each([
-    ['success', 'pending', waiting],
-    ['success', 'paid', null],
-    ['success', 'expired', null],
-    ['cancelled', 'pending', notPaid],
-    ['cancelled', 'expired', notPaid],
-    ['cancelled', 'paid', null],
-    ['other', 'pending', null],
-    [undefined, 'pending', null],
-  ] as const)('after "%s" with a %s deposit: %s', (outcome, status, message) => {
-    expect(returnMessage(outcome, [deposit({ status })])).toBe(message);
-  });
-
-  it('says nothing for a job without a deposit: the address alone proves nothing', () => {
-    expect(returnMessage('success', [])).toBeNull();
   });
 });

@@ -19,13 +19,7 @@ import { unfinishedIds } from './files/stored';
 import { ProgressForm } from '../progress-form';
 import { jobIdSchema } from '../schemas';
 
-export default async function JobPage({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ id: string }>;
-  searchParams: Promise<{ deposit?: string | string[] }>;
-}) {
+export default async function JobPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
   const { role, companyId } = session;
   if (!can(role, 'job:read')) notFound();
@@ -75,7 +69,6 @@ export default async function JobPage({
   const office = can(role, 'job:write');
   const unfinished = await unfinishedIds(supabase, companyId, row.id, files?.data ?? []);
   const assignee = team.data.find((member) => member.user_id === row.assigned_to);
-  const outcome = (await searchParams).deposit;
 
   return (
     <>
@@ -127,7 +120,6 @@ export default async function JobPage({
             deposits={deposits.data ?? []}
             subcontractors={subcontractors?.data ?? []}
             canManage={can(role, 'deposit:manage')}
-            outcome={typeof outcome === 'string' ? outcome : undefined}
           />
         )}
         {can(role, 'job:delete') &&

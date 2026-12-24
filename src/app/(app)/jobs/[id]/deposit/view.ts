@@ -13,7 +13,12 @@ const STATUS_LABELS: Record<DepositStatus, string> = {
 
 const IN_PROGRESS: readonly DepositStatus[] = ['pending', 'paid', 'released'];
 
-export function statusLabel({ status, returned_at }: DepositRow): string {
+/** After a full refund nothing is paid out, whatever the status still says. */
+export const isRefunded = ({ refunded_at }: DepositRow): boolean => refunded_at !== null;
+
+export function statusLabel(deposit: DepositRow): string {
+  const { status, returned_at } = deposit;
+  if (isRefunded(deposit)) return status === 'refunded' ? 'Refunded' : 'Refund recorded';
   return status === 'paid' && returned_at ? 'Payout returned, held again' : STATUS_LABELS[status];
 }
 
@@ -26,19 +31,4 @@ export function splitDeposits(deposits: DepositRow[]) {
     history: deposits.filter((deposit) => !current.includes(deposit)),
     inProgress: active.length > 0,
   };
-}
-
-/**
- * What to say to whoever comes back from the payment page. The address proves nothing: it is
- * only ever said next to what the database holds.
- */
-export function returnMessage(outcome: string | undefined, [latest]: DepositRow[]): string | null {
-  if (!latest) return null;
-  if (outcome === 'success' && latest.status === 'pending') {
-    return 'Thank you. Waiting for the payment provider to confirm.';
-  }
-  if (outcome === 'cancelled' && ['pending', 'expired', 'failed'].includes(latest.status)) {
-    return 'The payment was not completed.';
-  }
-  return null;
 }

@@ -42,6 +42,8 @@ const PUBLIC: Record<string, string> = {
   'app/page.tsx': 'the landing page: it reads nothing',
   'app/login/page.tsx': 'where a visitor signs in',
   'app/login/actions.ts': 'signing in; limited per visitor',
+  'app/pay/thanks/page.tsx': 'where the payment page sends a customer back: reads nothing',
+  'app/pay/cancelled/page.tsx': 'where the payment page sends a customer back: reads nothing',
   'app/api/health/route.ts': 'liveness for the server',
   'app/demo/runs/route.ts': 'the masked run log the hub shows; rate limited',
   'app/demo/rls/page.tsx': 'the isolation check is offered to anyone, without signing in',

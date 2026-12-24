@@ -61,6 +61,7 @@ function signedInAs(role: Role | null, deposit: Record<string, unknown> = {}) {
       status: 'pending',
       stripe_account_id: 'acct_Test1',
       returned_at: null,
+      refunded_at: null,
       created_at: '2027-01-01T10:00:00+00:00',
       ...deposit,
     },
@@ -164,8 +165,9 @@ describe('requestDeposit', () => {
         payment_intent_data: {
           transfer_data: { destination: 'acct_Test1' },
           application_fee_amount: 1505,
+          metadata: { deposit_id: DEPOSIT },
         },
-        success_url: `http://localhost:3100/jobs/${JOB}?deposit=success`,
+        success_url: 'http://localhost:3100/pay/thanks',
       }),
       { idempotencyKey: `deposit:${DEPOSIT}:checkout` },
     );
@@ -388,6 +390,19 @@ describe('releasePayout', () => {
     );
     expect(supabase.calls).toEqual([{ name: 'release_deposit', args: { p_deposit_id: DEPOSIT } }]);
     expect(supabase.writes()).toEqual([]);
+    expect(revalidatePath).toHaveBeenCalledWith(`/jobs/${JOB}`);
+  });
+
+  // A refund can land between the reservation and the payout: the database cannot stop that one.
+  it('creates no payout when the payment was refunded meanwhile', async () => {
+    signedInAs('manager', { status: 'released', refunded_at: '2027-01-01T11:00:00+00:00' });
+
+    expect(await release()).toEqual({
+      ok: false,
+      error: 'This payment was refunded, so there is no payout.',
+    });
+    expect(rpcNames()).toEqual(['release_deposit']);
+    expect(stripeCalls()).toEqual([]);
     expect(revalidatePath).toHaveBeenCalledWith(`/jobs/${JOB}`);
   });
 

@@ -50,10 +50,10 @@ export function checkoutSessionParams(
   deposit: DepositTerms,
   appUrl: string,
 ): Stripe.Checkout.SessionCreateParams {
-  const back = (outcome: 'success' | 'cancelled') =>
-    `${appUrl}/jobs/${deposit.job_id}?deposit=${outcome}`;
   return {
     mode: 'payment',
+    // A delayed method (bank debit) would let a deposit be closed while its payment is in flight.
+    allowed_payment_method_types: ['card'],
     line_items: [
       {
         quantity: 1,
@@ -67,12 +67,15 @@ export function checkoutSessionParams(
     payment_intent_data: {
       transfer_data: { destination: deposit.stripe_account_id },
       application_fee_amount: deposit.fee_minor,
+      // Stripe copies this to the charge, so a refund that overtakes the paid event is found.
+      metadata: { deposit_id: deposit.id },
     },
     adaptive_pricing: { enabled: false },
     client_reference_id: deposit.id,
     metadata: { deposit_id: deposit.id },
-    success_url: back('success'),
-    cancel_url: back('cancelled'),
+    // Public pages: the customer who pays has no account here.
+    success_url: `${appUrl}/pay/thanks`,
+    cancel_url: `${appUrl}/pay/cancelled`,
     expires_at: Math.floor(Date.parse(deposit.created_at) / 1000) + SESSION_SECONDS,
   };
 }

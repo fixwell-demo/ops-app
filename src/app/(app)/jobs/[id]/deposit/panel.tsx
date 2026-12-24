@@ -8,7 +8,7 @@ import { createStripe } from '@/lib/stripe/client';
 import { stripeConfig, type StripeConfig } from '@/lib/stripe/config';
 import type { DepositRow } from './database';
 import { CancelForm, ReleaseForm, RequestForm } from './forms';
-import { returnMessage, splitDeposits, statusLabel } from './view';
+import { isRefunded, splitDeposits, statusLabel } from './view';
 
 type Job = Pick<Database['public']['Tables']['jobs']['Row'], 'id' | 'status'>;
 
@@ -18,8 +18,6 @@ type Props = {
   deposits: DepositRow[];
   subcontractors: { id: string; name: string; stripe_account_id: string | null }[];
   canManage: boolean;
-  /** The `deposit` of the address, after the way back from the payment page. */
-  outcome: string | undefined;
 };
 
 const LINK =
@@ -73,10 +71,9 @@ async function Waiting({
   );
 }
 
-export function DepositPanel({ job, deposits, subcontractors, canManage, outcome }: Props) {
+export function DepositPanel({ job, deposits, subcontractors, canManage }: Props) {
   const config = stripeConfig();
   const { current, history, inProgress } = splitDeposits(deposits);
-  const message = returnMessage(outcome, current);
   const nameOf = (id: string) =>
     subcontractors.find((one) => one.id === id)?.name ?? 'Former subcontractor';
   const money = (minor: number, deposit: DepositRow) => formatMoney(minor, deposit.currency);
@@ -85,11 +82,6 @@ export function DepositPanel({ job, deposits, subcontractors, canManage, outcome
     <Card className="space-y-4">
       <h2 className="text-lg font-semibold">Deposit</h2>
       {!config && <p>Payments are not connected in this demo yet.</p>}
-      {message && (
-        <p role="status" className="rounded-md border border-sky-300 bg-sky-50 p-3 text-sm">
-          {message}
-        </p>
-      )}
       {current.map((deposit) => (
         <div key={deposit.id} className="space-y-3">
           <DetailList
@@ -101,24 +93,28 @@ export function DepositPanel({ job, deposits, subcontractors, canManage, outcome
               ['Subcontractor', nameOf(deposit.subcontractor_id)],
             ]}
           />
-          {config && deposit.status === 'pending' && (
-            <Waiting deposit={deposit} config={config} canManage={canManage} />
+          {!isRefunded(deposit) && (
+            <>
+              {config && deposit.status === 'pending' && (
+                <Waiting deposit={deposit} config={config} canManage={canManage} />
+              )}
+              {deposit.status === 'paid' && job.status !== 'done' && (
+                <p className="text-sm text-slate-700">
+                  The payout can be released when the job is done.
+                </p>
+              )}
+              {deposit.status === 'released' && (
+                <p className="text-sm text-slate-700">
+                  It shows as paid out once the payment provider confirms.
+                  {canManage && ' If the payout did not go through, release it again.'}
+                </p>
+              )}
+              {config &&
+                canManage &&
+                ((deposit.status === 'paid' && job.status === 'done') ||
+                  deposit.status === 'released') && <ReleaseForm depositId={deposit.id} />}
+            </>
           )}
-          {deposit.status === 'paid' && job.status !== 'done' && (
-            <p className="text-sm text-slate-700">
-              The payout can be released when the job is done.
-            </p>
-          )}
-          {deposit.status === 'released' && (
-            <p className="text-sm text-slate-700">
-              It shows as paid out once the payment provider confirms.
-              {canManage && ' If the payout did not go through, release it again.'}
-            </p>
-          )}
-          {config &&
-            canManage &&
-            ((deposit.status === 'paid' && job.status === 'done') ||
-              deposit.status === 'released') && <ReleaseForm depositId={deposit.id} />}
         </div>
       ))}
       {current.length === 0 && config && <p className="text-slate-600">No deposit yet.</p>}

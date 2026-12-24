@@ -12,7 +12,7 @@ import { payoutKey, payoutParams } from '@/lib/stripe/deposits';
 import { stripeErrorCode } from '@/lib/stripe/errors';
 import { createClient } from '@/lib/supabase/server';
 import { createFileLimit, fileLimitScale } from '../files/limits';
-import { depositRpc, readDeposit } from './database';
+import { readDeposit } from './database';
 import { AMOUNT_ERROR, depositIdSchema, requestDepositSchema } from './schemas';
 
 // The database decides what a deposit is and what may happen to it; Stripe is called with what
@@ -34,6 +34,7 @@ const TOO_LATE = refuse('This deposit can no longer be cancelled. Reload the pag
 const NOT_RELEASED = refuse('This payout could not be released. Reload the page.');
 const NOT_DONE = refuse('The payout can be released when the job is done.');
 const NOT_AVAILABLE = refuse("The funds are not available on the subcontractor's balance yet.");
+const REFUNDED = refuse('This payment was refunded, so there is no payout.');
 const IN_PROGRESS = refuse('This job already has a deposit in progress.');
 
 const perMinute = (limit: number) => createFileLimit(limit * fileLimitScale());
@@ -76,7 +77,7 @@ export async function requestDeposit(
 
   const { jobId, subcontractorId, amount } = input.data;
   const supabase = await createClient({ canPersist: true });
-  const requested = await depositRpc(supabase, 'request_deposit', {
+  const requested = await supabase.rpc('request_deposit', {
     p_job_id: jobId,
     p_subcontractor_id: subcontractorId,
     p_amount_minor: amount,
@@ -129,7 +130,7 @@ export async function cancelDeposit(
     forgetCheckoutSession(id);
   } else {
     // Nothing left to pay, or nothing to be had: the database closes it once it is old enough.
-    const closed = await depositRpc(supabase, 'expire_deposit', { p_deposit_id: id });
+    const closed = await supabase.rpc('expire_deposit', { p_deposit_id: id });
     if (closed.error) return failed('Expiring a deposit', closed.error);
     if (!closed.data && !checkout) return NOT_CLOSABLE_YET;
   }
@@ -153,7 +154,7 @@ export async function releasePayout(
   const { id } = input.data;
   const supabase = await createClient({ canPersist: true });
   // Reserved before any money moves. A released deposit answers with the same epoch again.
-  const reserved = await depositRpc(supabase, 'release_deposit', { p_deposit_id: id });
+  const reserved = await supabase.rpc('release_deposit', { p_deposit_id: id });
   if (reserved.error?.message === 'job is not done') return NOT_DONE;
   if (reserved.error) return failed('Releasing a deposit', reserved.error);
   const epoch = reserved.data;
@@ -162,6 +163,8 @@ export async function releasePayout(
   const deposit = await readDeposit(supabase, session.companyId, id);
   if (!deposit.data) return failed('Reading a released deposit', deposit.error);
   revalidatePath(`/jobs/${deposit.data.job_id}`);
+  // A refund can arrive after the reservation: the database records it, and no payout is made.
+  if (deposit.data.refunded_at) return REFUNDED;
 
   const stripe = createStripe(config);
   const account = { stripeAccount: deposit.data.stripe_account_id };

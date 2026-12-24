@@ -93,12 +93,15 @@ describe('checkoutSessionParams', () => {
       payment_intent_data: {
         transfer_data: { destination: 'acct_Test123' },
         application_fee_amount: 1505,
+        metadata: { deposit_id: DEPOSIT },
       },
+      // Delayed methods would let a deposit be closed while a payment is in flight.
+      allowed_payment_method_types: ['card'],
       adaptive_pricing: { enabled: false },
       client_reference_id: DEPOSIT,
       metadata: { deposit_id: DEPOSIT },
-      success_url: `https://app.example.com/jobs/${JOB}?deposit=success`,
-      cancel_url: `https://app.example.com/jobs/${JOB}?deposit=cancelled`,
+      success_url: 'https://app.example.com/pay/thanks',
+      cancel_url: 'https://app.example.com/pay/cancelled',
       // Over Stripe's minimum of 30 minutes, under the 35 of expire_deposit.
       expires_at: Date.parse('2027-01-01T10:32:00Z') / 1000,
     });
