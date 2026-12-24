@@ -61,6 +61,9 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run stack:start
       - run: npm run env:local
+      # Stripe's official mock server: there are no Stripe keys in CI.
+      - run: npm run stripe:mock:start
+      - run: npm run stripe:setup
       - run: npm run test:e2e
       - uses: actions/upload-artifact@v7
         if: failure()

@@ -121,6 +121,19 @@ describe('Server Actions', () => {
   });
 });
 
+describe('the Stripe code', () => {
+  it('is never imported by a client component', () => {
+    const inBrowser = sourceFiles().filter(({ content }) => /^'use client'/.test(content));
+
+    expect(inBrowser.length).toBeGreaterThan(3);
+    expect(
+      inBrowser
+        .filter(({ content }) => /from '(@\/lib\/stripe\/|stripe')/.test(content))
+        .map(({ path }) => path),
+    ).toEqual([]);
+  });
+});
+
 describe('the rules notice what they are for', () => {
   const page = (body: string) => `export default async function Page() { ${body} }`;
 

@@ -9,7 +9,10 @@ services:
     # Not a secret, so not left to .env. The server takes traffic from Cloudflare only, which
     # sets this header; X-Forwarded-For would end in Cloudflare's own address.
     # The secret key in .env is for `reset` alone: the web app gets it empty.
-    environment: [CLIENT_IP_HEADER=cf-connecting-ip, SUPABASE_SECRET_KEY=]
+    environment:
+      - CLIENT_IP_HEADER=cf-connecting-ip
+      - SUPABASE_SECRET_KEY=
+      - APP_URL=https://app.fixwelldemo.com
     networks: [edge]
     read_only: true
     user: '10001:10001'

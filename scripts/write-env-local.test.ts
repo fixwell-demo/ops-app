@@ -1,6 +1,6 @@
 import { parseEnv } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { inboundValues, mergeEnvFile, publicValues } from './write-env-local.mjs';
+import { inboundValues, mergeEnvFile, publicValues, stripeValues } from './write-env-local.mjs';
 
 const STATUS = [
   'ANON_KEY="legacy"',
@@ -91,5 +91,52 @@ describe('inboundValues', () => {
 
     expect(first).toMatch(/^[0-9a-f]{64}$/);
     expect(inboundValues('', '').INBOUND_HMAC_SECRET).not.toBe(first);
+  });
+});
+
+describe('stripeValues', () => {
+  let made = 0;
+  const generate = () => `generated${(made += 1)}`;
+
+  it('points the app at stripe-mock with made-up secrets', () => {
+    const values = stripeValues('', '', () => 'random');
+
+    expect(values).toEqual({
+      local: {
+        STRIPE_SECRET_KEY: ['sk', 'test', 'random'].join('_'),
+        STRIPE_API_HOST: '127.0.0.1',
+        STRIPE_API_PORT: '12111',
+        STRIPE_API_PROTOCOL: 'http',
+        STRIPE_CURRENCY: 'eur',
+        APP_URL: 'http://localhost:3100',
+        STRIPE_WEBHOOK_SECRET: 'whsec_random',
+      },
+      functions: { STRIPE_WEBHOOK_SECRET: 'whsec_random' },
+    });
+  });
+
+  it('keeps what the files hold', () => {
+    const first = stripeValues('', '', generate);
+    const local = mergeEnvFile('', first.local);
+    const functions = mergeEnvFile('', first.functions);
+
+    expect(stripeValues(functions, local, generate)).toEqual(first);
+  });
+
+  it('takes the webhook secret the running function has', () => {
+    const values = stripeValues('STRIPE_WEBHOOK_SECRET=running-not-real\n', '', generate);
+
+    expect(values.local.STRIPE_WEBHOOK_SECRET).toBe('running-not-real');
+  });
+
+  // A developer who put real test keys in the file must not be pointed back at the mock.
+  it('leaves a key that is used against Stripe itself, and adds no mock address', () => {
+    const local = 'STRIPE_SECRET_KEY=own-key-not-real\n';
+
+    expect(Object.keys(stripeValues('', local, generate).local)).toEqual([
+      'STRIPE_CURRENCY',
+      'APP_URL',
+      'STRIPE_WEBHOOK_SECRET',
+    ]);
   });
 });
