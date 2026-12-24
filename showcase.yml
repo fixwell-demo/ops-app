@@ -6,8 +6,8 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: supabase/migrations/
+    tests: supabase/tests/
     runs:
   - skill: supabase-realtime
     title: Live job board on Supabase Realtime
