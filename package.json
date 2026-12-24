@@ -21,6 +21,7 @@
     "stack:stop": "supabase stop",
     "env:local": "node scripts/write-env-local.mjs",
     "send:inquiry": "node scripts/send-inquiry.mjs",
+    "seed:files": "node scripts/seed-job-files.mjs",
     "gen:types": "supabase gen types typescript --local > src/lib/database.types.ts",
     "db:start": "supabase db start",
     "db:stop": "supabase stop",

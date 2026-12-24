@@ -1,0 +1,639 @@
+-- Files of a job: public.job_files lists them, the private bucket job-files holds them under
+-- '<company_id>/<job_id>/<file_id>.<ext>', and only who can see the job reaches either.
+--
+-- The Storage service runs its permission checks as the signed-in user: it inserts, selects or
+-- deletes the row of storage.objects and, for an upload, rolls the probe back. The tests run the
+-- same statements, with the two settings the service sets on its transaction.
+begin;
+select plan(693);
+select tests.create_fixture();
+
+-- What the Storage service sets before a standard upload and before any delete.
+select set_config('storage.operation', 'storage.object.upload', true);
+select set_config('storage.allow_delete_query', 'true', true);
+
+create function pg_temp.office(label text) returns boolean language sql as $$
+  select coalesce(tests.role_of(label) in ('admin', 'manager', 'dispatcher'), false)
+$$;
+
+create function pg_temp.boss(label text) returns boolean language sql as $$
+  select coalesce(tests.role_of(label) in ('admin', 'manager'), false)
+$$;
+
+create function pg_temp.people() returns setof text language sql as $$
+  select tests.signed_in() union all select 'anon'
+$$;
+
+create function pg_temp.jobs() returns setof text language sql as $$
+  select c || '_' || j from unnest(array['a', 'b']) c, unnest(array['tech1', 'tech2', 'open']) j
+$$;
+
+-- Office staff of the job's company, or the technician it is assigned to.
+create function pg_temp.sees(label text, job text) returns boolean language sql as $$
+  select coalesce(
+    split_part(label, '_', 1) = split_part(job, '_', 1)
+      and (pg_temp.office(label) or tests.role_of(label) = split_part(job, '_', 2)),
+    false)
+$$;
+
+create function pg_temp.fid(n int) returns uuid language sql as $$
+  select ('ffffffff-5555-4000-8000-' || lpad(n::text, 12, '0'))::uuid
+$$;
+
+create function pg_temp.path(job text, file uuid, ext text default 'png') returns text
+language sql as $$
+  select tests.company(split_part(job, '_', 1)) || '/' || tests.job(job) || '/' || file || '.' || ext
+$$;
+
+-- An insert into job_files; every column can be overridden to make it wrong.
+create function pg_temp.row_sql(
+  job text,
+  file uuid,
+  uploader text,
+  path text default null,
+  company text default null,
+  type text default 'image/png',
+  size int default 68,
+  name text default 'photo.png'
+) returns text language sql as $$
+  select format(
+    'insert into public.job_files (id, company_id, job_id, object_path, original_name,
+       content_type, size_bytes, uploaded_by)
+     values (%L, %L, %L, %L, %L, %L, %L, %L)',
+    file, tests.company(coalesce(company, split_part(job, '_', 1))), tests.job(job),
+    coalesce(path, pg_temp.path(job, file)), name, type, size, tests.uid(uploader))
+$$;
+
+create function pg_temp.add_row(job text, file uuid, uploader text) returns void
+language plpgsql as $$
+begin
+  execute pg_temp.row_sql(job, file, uploader);
+end $$;
+
+-- An object as the service stores it.
+create function pg_temp.object_sql(
+  name text, owner text default null, bucket text default 'job-files'
+) returns text language sql as $$
+  select format(
+    'insert into storage.objects (bucket_id, name, owner, owner_id, metadata, version)
+     values (%L, %L, %L, %L, ''{"mimetype": "image/png"}'', %L)',
+    bucket, name,
+    case when owner is not null and owner <> 'anon' then tests.uid(owner) end,
+    case when owner is not null and owner <> 'anon' then tests.uid(owner)::text end,
+    gen_random_uuid())
+$$;
+
+create function pg_temp.store(name text, bucket text default 'job-files') returns void
+language plpgsql as $$
+begin
+  execute pg_temp.object_sql(name, null, bucket);
+end $$;
+
+create function pg_temp.try_upload(label text, name text) returns text language sql as $$
+  select tests.attempt(label, pg_temp.object_sql(name, label), 'storage.objects')
+$$;
+
+-- An upload by `label` to the path of a fresh row of their own, so that the row is not what
+-- stands in the way. The row is removed again: a job takes ten.
+create function pg_temp.upload_own(label text, job text) returns text language plpgsql as $$
+declare
+  file uuid := gen_random_uuid();
+  uploader text := case when label = 'anon' then 'outsider' else label end;
+  result text;
+begin
+  perform pg_temp.add_row(job, file, uploader);
+  result := pg_temp.try_upload(label, pg_temp.path(job, file));
+  delete from public.job_files where id = file;
+  return result;
+end $$;
+
+-- How many rows `statement` touches as `label`, without keeping the change.
+create function pg_temp.would_affect(label text, statement text) returns text
+language plpgsql as $$
+declare
+  result text;
+  n bigint;
+begin
+  if label = 'anon' then perform tests.login_anon(); else perform tests.login_as(label); end if;
+  begin
+    execute statement;
+    get diagnostics n = row_count;
+    raise exception using errcode = 'ZZ001', message = n::text;
+  exception
+    when sqlstate 'ZZ001' then result := sqlerrm;
+    when others then result := 'error ' || sqlstate;
+  end;
+  perform tests.logout();
+  return result;
+end $$;
+
+create function pg_temp.drop_row(file uuid) returns text language sql as $$
+  select format('delete from public.job_files where id = %L', file)
+$$;
+
+create function pg_temp.drop_object(name text, bucket text default 'job-files') returns text
+language sql as $$
+  select format('delete from storage.objects where bucket_id = %L and name = %L', bucket, name)
+$$;
+
+-- P0004 is assert_failure to PL/pgSQL, which "when others" lets through: it is named here.
+create function pg_temp.limit_attempt(label text, statement text) returns text
+language plpgsql as $$
+declare
+  result text := 'accepted';
+begin
+  if label <> 'owner' then perform tests.login_as(label); end if;
+  begin
+    execute statement;
+  exception
+    when assert_failure then result := 'error ' || sqlstate;
+    when others then result := 'error ' || sqlstate;
+  end;
+  if label <> 'owner' then perform tests.logout(); end if;
+  return result;
+end $$;
+
+-- private.job_file_path
+
+select is(
+  (select row(p.company_id, p.job_id, p.file_id, p.ext)::text
+   from private.job_file_path(pg_temp.path('a_tech1', pg_temp.fid(1), e)) p),
+  row(tests.company('a'), tests.job('a_tech1'), pg_temp.fid(1), e)::text,
+  'the path of a ' || e || ' file is taken apart into company, job, file and extension')
+from unnest(array['jpg', 'png', 'webp', 'pdf']) e;
+
+create function pg_temp.malformed() returns table (what text, name text) language sql as $$
+  select v.what, v.name
+  from (select pg_temp.path('a_tech1', pg_temp.fid(1)) as good,
+          tests.company('a')::text as c, tests.job('a_tech1')::text as j,
+          pg_temp.fid(1)::text as f) p,
+  lateral (values
+    ('a path that climbs out', '../x'),
+    ('a path with two segments', p.c || '/' || p.f || '.png'),
+    ('a path with four segments', p.c || '/' || p.j || '/x/' || p.f || '.png'),
+    ('a company segment that is not a uuid', 'x/' || p.j || '/' || p.f || '.png'),
+    ('a job segment that is not a uuid', p.c || '/x/' || p.f || '.png'),
+    ('a job segment of dots', p.c || '/../' || p.f || '.png'),
+    ('a file name that is not a uuid', p.c || '/' || p.j || '/photo.png'),
+    ('an svg file', p.c || '/' || p.j || '/' || p.f || '.svg'),
+    ('an html file', p.c || '/' || p.j || '/' || p.f || '.html'),
+    ('a jpeg extension', p.c || '/' || p.j || '/' || p.f || '.jpeg'),
+    ('a file without an extension', p.c || '/' || p.j || '/' || p.f),
+    ('a double extension', p.good || '.svg'),
+    ('an upper-case uuid', upper(p.c) || '/' || p.j || '/' || p.f || '.png'),
+    ('an upper-case extension', p.c || '/' || p.j || '/' || p.f || '.PNG'),
+    ('a leading slash', '/' || p.good),
+    ('a trailing slash', p.good || '/'),
+    ('a trailing new line', p.good || chr(10)),
+    ('a doubled slash', p.c || '//' || p.j || '/' || p.f || '.png'),
+    ('a folder', p.c || '/' || p.j),
+    ('an empty name', ''),
+    ('no name', null)
+  ) v(what, name)
+$$;
+
+select is(
+  (select count(*)::int from private.job_file_path(m.name)), 0,
+  m.what || ' is not the path of a job file, and raises nothing')
+from pg_temp.malformed() m;
+
+-- The bucket
+
+select results_eq(
+  $$ select name, public, file_size_limit,
+       (select array_agg(t order by t) from unnest(allowed_mime_types) t)
+     from storage.buckets where id = 'job-files' $$,
+  $$ values ('job-files', false, 5242880::bigint,
+       array['application/pdf', 'image/jpeg', 'image/png', 'image/webp']) $$,
+  'the bucket job-files is private, takes 5 MB a file and only the four types');
+
+select is(
+  (select array_agg(cmd || ' ' || roles::text order by cmd) from pg_policies
+   where schemaname = 'storage' and tablename = 'objects'),
+  array['DELETE {authenticated}', 'INSERT {authenticated}', 'SELECT {authenticated}'],
+  'signed-in users have a read, a write and a delete policy on objects, and no update policy');
+
+-- job_files: the table refuses what the path and the types do not allow
+
+create function pg_temp.accepts(type text, ext text) returns text language plpgsql as $$
+declare
+  result text;
+begin
+  result := tests.attempt('a_dispatcher',
+    pg_temp.row_sql('a_tech1', pg_temp.fid(900), 'a_dispatcher',
+      path => pg_temp.path('a_tech1', pg_temp.fid(900), ext), type => type),
+    'public.job_files');
+  delete from public.job_files where id = pg_temp.fid(900);
+  return result;
+end $$;
+
+select is(pg_temp.accepts(e.type, e.ext), 'changed', 'a ' || e.type || ' file is named .' || e.ext)
+from (values ('image/jpeg', 'jpg'), ('image/png', 'png'), ('image/webp', 'webp'),
+  ('application/pdf', 'pdf')) e(type, ext);
+
+select is(
+  tests.attempt('a_dispatcher',
+    pg_temp.row_sql('a_tech1', pg_temp.fid(901), 'a_dispatcher', path => p.path),
+    'public.job_files'),
+  '23514 unchanged',
+  'a row is refused when its path has ' || p.what)
+from (values
+  ('the segment of another company',
+   tests.company('b') || '/' || tests.job('a_tech1') || '/' || pg_temp.fid(901) || '.png'),
+  ('the segment of another job',
+   tests.company('a') || '/' || tests.job('a_tech2') || '/' || pg_temp.fid(901) || '.png'),
+  ('the id of another file', pg_temp.path('a_tech1', pg_temp.fid(902))),
+  ('an extension that is not that of the type',
+   pg_temp.path('a_tech1', pg_temp.fid(901), 'pdf')),
+  ('an upper-case uuid', upper(pg_temp.path('a_tech1', pg_temp.fid(901)))),
+  ('an upper-case company', upper(tests.company('a')::text) || '/' || tests.job('a_tech1')
+    || '/' || pg_temp.fid(901) || '.png'),
+  ('an extra segment',
+   tests.company('a') || '/' || tests.job('a_tech1') || '/x/' || pg_temp.fid(901) || '.png'),
+  ('a segment that climbs out', '../' || pg_temp.path('a_tech1', pg_temp.fid(901)))
+) p(what, path);
+
+select is(
+  tests.attempt('a_dispatcher',
+    pg_temp.row_sql('a_tech1', pg_temp.fid(901), 'a_dispatcher', type => v.type,
+      size => v.size, name => v.name),
+    'public.job_files'),
+  '23514 unchanged',
+  'a row is refused with ' || v.what)
+from (values
+  ('a type that is not allowed', 'image/svg+xml', 68, 'x.svg'),
+  ('a size of nothing', 'image/png', 0, 'x.png'),
+  ('a size over 5 MB', 'image/png', 5242881, 'x.png'),
+  ('an empty name', 'image/png', 68, ''),
+  ('a name of 201 characters', 'image/png', 68, repeat('x', 201))
+) v(what, type, size, name);
+
+select is(
+  tests.attempt('a_dispatcher',
+    pg_temp.row_sql('a_tech1', pg_temp.fid(901), 'a_dispatcher', size => 5242880,
+      name => repeat('x', 200)),
+    'public.job_files'),
+  'changed', 'a file of exactly 5 MB with a name of 200 characters is taken');
+delete from public.job_files;
+
+-- job_files: who may add
+
+select is(
+  tests.attempt(w,
+    pg_temp.row_sql(j, gen_random_uuid(), case when w = 'anon' then 'outsider' else w end),
+    'public.job_files'),
+  case when pg_temp.sees(w, j) then 'changed' else '42501 unchanged' end,
+  tests.who(w) || case when pg_temp.sees(w, j) then ' can' else ' cannot' end
+    || ' add a file to job ' || j)
+from pg_temp.people() w, pg_temp.jobs() j;
+
+delete from public.job_files;
+
+select is(
+  tests.attempt(w,
+    pg_temp.row_sql(split_part(w, '_', 1) || '_tech1', gen_random_uuid(),
+      split_part(w, '_', 1) || '_manager'),
+    'public.job_files'),
+  '42501 unchanged',
+  tests.who(w) || ' cannot add a file in the name of someone else')
+from unnest(array['a_admin', 'a_dispatcher', 'a_tech1', 'b_dispatcher']) w;
+
+-- The job decides, and the composite foreign key ties the row's company to it.
+select is(
+  tests.attempt('a_admin',
+    pg_temp.row_sql('a_tech1', pg_temp.fid(902), 'a_admin', company => 'b',
+      path => tests.company('b') || '/' || tests.job('a_tech1') || '/' || pg_temp.fid(902)
+        || '.png'),
+    'public.job_files'),
+  '23503 unchanged',
+  'a file of a job of company A cannot be filed under company B');
+
+-- A cancelled job takes no new file and keeps the ones it has.
+
+select pg_temp.add_row('a_tech1', pg_temp.fid(1), 'a_dispatcher');
+update public.jobs set status = 'cancelled' where id = tests.job('a_tech1');
+
+select is(
+  tests.attempt(w, pg_temp.row_sql('a_tech1', gen_random_uuid(), w), 'public.job_files'),
+  '42501 unchanged',
+  tests.who(w) || ' cannot add a file to a cancelled job')
+from unnest(array['a_admin', 'a_manager', 'a_dispatcher', 'a_tech1']) w;
+select is(
+  tests.read_as(w, 'select id from public.job_files'),
+  tests.ids(pg_temp.fid(1)),
+  tests.who(w) || ' still reads the files of a cancelled job')
+from unnest(array['a_admin', 'a_dispatcher', 'a_tech1']) w;
+
+update public.jobs set status = 'done' where id = tests.job('a_tech1');
+select is(
+  tests.attempt(w, pg_temp.row_sql('a_tech1', gen_random_uuid(), w), 'public.job_files'),
+  'changed', tests.who(w) || ' can still add a file to a job that is done')
+from unnest(array['a_dispatcher', 'a_tech1']) w;
+
+update public.jobs set status = 'assigned' where id = tests.job('a_tech1');
+delete from public.job_files;
+
+-- The files of the matrices below: 1 and 2 on the job of technician 1 (by them and by the
+-- dispatcher), 3 and 4 on that of technician 2 (by them and by the manager), 5 and 6 on the open
+-- job (by the admin and the dispatcher); 11 to 16 the same for company B.
+create temporary table seeded (n int, job text, uploader text);
+insert into seeded
+select c.base + v.k, c.c || '_' || v.job, c.c || '_' || v.uploader
+from (values ('a', 0), ('b', 10)) c(c, base)
+cross join (values (1, 'tech1', 'tech1'), (2, 'tech1', 'dispatcher'), (3, 'tech2', 'tech2'),
+  (4, 'tech2', 'manager'), (5, 'open', 'admin'), (6, 'open', 'dispatcher')) v(k, job, uploader);
+
+select pg_temp.add_row(job, pg_temp.fid(n), uploader) from seeded;
+
+-- job_files: who reads, changes and removes
+
+select is(
+  tests.read_as(w, 'select id from public.job_files'),
+  case when w = 'anon' then 'error 42501' else
+    (select array(select pg_temp.fid(s.n) from seeded s where pg_temp.sees(w, s.job)
+                  order by 1)::text) end,
+  tests.who(w) || ' reads the files of the jobs they can see, and no other')
+from pg_temp.people() w;
+
+select is(
+  tests.attempt(w, $$ update public.job_files set original_name = 'renamed' $$,
+    'public.job_files'),
+  '42501 unchanged',
+  tests.who(w) || ' cannot change a file')
+from pg_temp.people() w;
+
+-- Admin and manager of the company, or the uploader of a job that is not done.
+create function pg_temp.may_remove(label text, job text, uploader text, done boolean)
+returns boolean language sql as $$
+  select coalesce(split_part(label, '_', 1) = split_part(job, '_', 1) and pg_temp.boss(label), false)
+    or (label = uploader and pg_temp.sees(label, job) and not done)
+$$;
+
+select is(
+  pg_temp.would_affect(w, pg_temp.drop_row(pg_temp.fid(s.n))),
+  case when w = 'anon' then 'error 42501'
+       when pg_temp.may_remove(w, s.job, s.uploader, false) then '1' else '0' end,
+  tests.who(w) || case when pg_temp.may_remove(w, s.job, s.uploader, false)
+    then ' can' else ' cannot' end || ' remove file ' || s.n || ' (job ' || s.job || ')')
+from pg_temp.people() w, seeded s;
+
+-- Without a WHERE clause the delete policy stands alone.
+select is(
+  pg_temp.would_affect(w, 'delete from public.job_files'),
+  (select count(*)::text from seeded s where pg_temp.may_remove(w, s.job, s.uploader, false)),
+  tests.who(w) || ' deleting every file removes only those they may')
+from tests.signed_in() w;
+
+update public.jobs set status = 'done' where id in (tests.job('a_tech1'), tests.job('a_open'));
+select is(
+  pg_temp.would_affect(w, pg_temp.drop_row(pg_temp.fid(s.n))),
+  case when pg_temp.may_remove(w, s.job, s.uploader, true) then '1' else '0' end,
+  tests.who(w) || case when pg_temp.boss(w) then ' can still' else ' can no longer' end
+    || ' remove file ' || s.n || ' once job ' || s.job || ' is done')
+from unnest(array['a_admin', 'a_manager', 'a_dispatcher', 'a_tech1']) w, seeded s
+where s.n in (1, 2, 6);
+update public.jobs set status = 'assigned' where id = tests.job('a_tech1');
+update public.jobs set status = 'scheduled' where id = tests.job('a_open');
+
+-- A technician who is no longer on the job cannot reach what they uploaded.
+update public.jobs set assigned_to = tests.uid('a_tech2') where id = tests.job('a_tech1');
+select is(
+  pg_temp.would_affect('a_tech1', 'delete from public.job_files'), '0',
+  'a technician taken off a job cannot remove the file they added to it');
+select is(
+  tests.read_as('a_tech1', 'select id from public.job_files'), '{}',
+  'a technician taken off a job no longer reads its files');
+update public.jobs set assigned_to = tests.uid('a_tech1') where id = tests.job('a_tech1');
+
+-- storage.objects: who reads
+
+select pg_temp.store(pg_temp.path(job, pg_temp.fid(n))) from seeded;
+-- Objects that no one may see, whoever put them there: the job under another company, and
+-- names that are not the path of a job file.
+select pg_temp.store(tests.company('b') || '/' || tests.job('a_tech1') || '/' || pg_temp.fid(800)
+  || '.png');
+select pg_temp.store(m.name) from pg_temp.malformed() m where m.name is not null;
+
+select is(
+  tests.read_as(w, $$ select name from storage.objects where bucket_id = 'job-files' $$),
+  (select array(select pg_temp.path(s.job, pg_temp.fid(s.n)) from seeded s
+                where pg_temp.sees(w, s.job) order by 1)::text),
+  tests.who(w) || ' sees the objects of the jobs they can see, and no other')
+from pg_temp.people() w;
+
+-- storage.objects: no overwrite
+
+select is(
+  tests.attempt(w,
+    $$ update storage.objects set metadata = '{}' where bucket_id = 'job-files' $$,
+    'storage.objects'),
+  'unchanged',
+  tests.who(w) || ' cannot change an object')
+from pg_temp.people() w;
+
+select is(
+  tests.attempt(w,
+    pg_temp.object_sql(pg_temp.path('a_tech1', pg_temp.fid(1)), w)
+      || ' on conflict (bucket_id, name collate "C") where archived_at is null '
+      || 'do update set metadata = ''{}''',
+    'storage.objects'),
+  '42501 unchanged',
+  tests.who(w) || ' cannot overwrite an object')
+from unnest(array['a_admin', 'a_dispatcher', 'a_tech1', 'a_tech2', 'b_manager', 'anon']) w;
+
+-- A file and its object: the row cannot go while the object is stored.
+
+select is(
+  pg_temp.would_affect(w, pg_temp.drop_row(pg_temp.fid(1))), '0',
+  tests.who(w) || ' cannot remove the row of a file whose object is still stored')
+from unnest(array['a_admin', 'a_manager', 'a_tech1']) w;
+
+-- storage.objects: who removes
+
+select is(
+  pg_temp.would_affect(w, pg_temp.drop_object(pg_temp.path(s.job, pg_temp.fid(s.n)))),
+  case when pg_temp.may_remove(w, s.job, s.uploader, false) then '1' else '0' end,
+  tests.who(w) || case when pg_temp.may_remove(w, s.job, s.uploader, false)
+    then ' can' else ' cannot' end || ' remove the object of file ' || s.n)
+from pg_temp.people() w, seeded s;
+
+update public.jobs set status = 'done' where id = tests.job('a_tech1');
+select is(
+  pg_temp.would_affect(w, pg_temp.drop_object(pg_temp.path('a_tech1', pg_temp.fid(1)))),
+  case when pg_temp.boss(w) then '1' else '0' end,
+  tests.who(w) || ' and the object of technician 1 on a job that is done: '
+    || case when pg_temp.boss(w) then 'removable' else 'kept' end)
+from unnest(array['a_admin', 'a_manager', 'a_dispatcher', 'a_tech1']) w;
+update public.jobs set status = 'assigned' where id = tests.job('a_tech1');
+
+-- The object first, then the row.
+select is(
+  tests.effect('a_tech1', pg_temp.drop_object(pg_temp.path('a_tech1', pg_temp.fid(1))),
+    format('select count(*)::text from storage.objects where name = %L',
+      pg_temp.path('a_tech1', pg_temp.fid(1)))),
+  '0', 'the uploader removes their object while the row is there');
+select is(
+  tests.effect('a_tech1', pg_temp.drop_row(pg_temp.fid(1)),
+    format('select count(*)::text from public.job_files where id = %L', pg_temp.fid(1))),
+  '0', 'and then the row');
+
+-- An object whose row is gone, on a job that is still there, is for admins and managers.
+delete from public.job_files where id = pg_temp.fid(2);
+select is(
+  pg_temp.would_affect(w, pg_temp.drop_object(pg_temp.path('a_tech1', pg_temp.fid(2)))),
+  case when w in ('a_admin', 'a_manager') then '1' else '0' end,
+  tests.who(w) || case when w in ('a_admin', 'a_manager') then ' can' else ' cannot' end
+    || ' remove an object that has no row')
+from pg_temp.people() w;
+
+-- storage.objects: who uploads
+
+delete from public.job_files;
+delete from storage.objects where bucket_id = 'job-files';
+
+select is(
+  pg_temp.upload_own(w, j),
+  case when pg_temp.sees(w, j) then 'changed' else '42501 unchanged' end,
+  tests.who(w) || case when pg_temp.sees(w, j) then ' can' else ' cannot' end
+    || ' upload to job ' || j)
+from pg_temp.people() w, pg_temp.jobs() j;
+
+select is(
+  pg_temp.try_upload(w, pg_temp.path('a_tech1', gen_random_uuid())),
+  '42501 unchanged',
+  tests.who(w) || ' cannot upload an object that has no row')
+from unnest(array['a_admin', 'a_dispatcher', 'a_tech1']) w;
+
+select pg_temp.add_row('a_tech1', pg_temp.fid(1), 'a_tech1');
+select is(
+  pg_temp.try_upload(w, pg_temp.path('a_tech1', pg_temp.fid(1))),
+  '42501 unchanged',
+  tests.who(w) || ' cannot upload to the row of someone else')
+from unnest(array['a_admin', 'a_dispatcher', 'b_admin']) w;
+
+select set_config('storage.operation', 'storage.object.sign_upload_url', true);
+select is(
+  pg_temp.try_upload('a_tech1', pg_temp.path('a_tech1', pg_temp.fid(1))),
+  '42501 unchanged',
+  'no signed upload link can be made, which would let anyone holding it upload later');
+select set_config('storage.operation', 'storage.object.upload', true);
+
+update public.jobs set status = 'cancelled' where id = tests.job('a_tech1');
+select is(
+  pg_temp.try_upload('a_tech1', pg_temp.path('a_tech1', pg_temp.fid(1))),
+  '42501 unchanged', 'nothing is uploaded to a cancelled job');
+update public.jobs set status = 'done' where id = tests.job('a_tech1');
+select is(
+  pg_temp.try_upload('a_tech1', pg_temp.path('a_tech1', pg_temp.fid(1))),
+  'changed', 'a job that is done still takes the upload of a file');
+update public.jobs set status = 'assigned' where id = tests.job('a_tech1');
+
+select is(
+  pg_temp.try_upload(w, m.name), '42501 unchanged',
+  tests.who(w) || ' cannot upload to ' || m.what)
+from pg_temp.malformed() m, unnest(array['a_admin', 'a_dispatcher', 'a_tech1']) w
+where m.name is not null;
+
+select is(
+  pg_temp.try_upload(w, v.name), '42501 unchanged',
+  tests.who(w) || ' cannot upload under ' || v.what)
+from (values
+  ('the company of someone else with a job of company A',
+   tests.company('b') || '/' || tests.job('a_tech1') || '/' || pg_temp.fid(1) || '.png'),
+  ('company A with a job of company B',
+   tests.company('a') || '/' || tests.job('b_tech1') || '/' || pg_temp.fid(1) || '.png')
+) v(what, name), unnest(array['a_admin', 'a_tech1', 'b_admin', 'b_tech1']) w;
+
+-- Another bucket is out of reach of these policies.
+
+delete from public.job_files;
+delete from storage.objects where bucket_id = 'job-files';
+insert into storage.buckets (id, name) values ('other-bucket', 'other-bucket');
+select pg_temp.add_row('a_tech1', pg_temp.fid(1), 'a_admin');
+select pg_temp.store(pg_temp.path('a_tech1', pg_temp.fid(1)), 'other-bucket');
+
+select is(
+  tests.read_as(w, $$ select name from storage.objects where bucket_id = 'other-bucket' $$),
+  '{}', tests.who(w) || ' sees nothing in another bucket')
+from unnest(array['a_admin', 'a_tech1', 'anon']) w;
+select is(
+  pg_temp.would_affect(w,
+    pg_temp.drop_object(pg_temp.path('a_tech1', pg_temp.fid(1)), 'other-bucket')),
+  '0', tests.who(w) || ' removes nothing from another bucket')
+from unnest(array['a_admin', 'a_tech1', 'anon']) w;
+select is(
+  tests.attempt(w,
+    pg_temp.object_sql(pg_temp.path('a_tech1', pg_temp.fid(1), 'pdf'), w, 'other-bucket'),
+    'storage.objects'),
+  '42501 unchanged', tests.who(w) || ' cannot upload to another bucket')
+from unnest(array['a_admin', 'a_tech1', 'anon']) w;
+
+-- Ten files per job
+
+delete from public.job_files;
+select pg_temp.add_row('a_tech1', pg_temp.fid(n), 'a_dispatcher') from generate_series(1, 9) n;
+
+select is(
+  pg_temp.limit_attempt('a_dispatcher',
+    pg_temp.row_sql('a_tech1', pg_temp.fid(10), 'a_dispatcher')),
+  'accepted', 'the tenth file of a job is taken');
+select is(
+  pg_temp.limit_attempt(w, pg_temp.row_sql('a_tech1', gen_random_uuid(), w)),
+  'error P0004', tests.who(w) || ' cannot add an eleventh file')
+from unnest(array['a_admin', 'a_dispatcher', 'a_tech1']) w;
+select is(
+  pg_temp.limit_attempt('owner',
+    pg_temp.row_sql('a_tech1', gen_random_uuid(), 'a_dispatcher')),
+  'error P0004', 'the limit holds for the database owner too');
+select is(
+  pg_temp.limit_attempt('a_tech2', pg_temp.row_sql('a_tech1', gen_random_uuid(), 'a_tech2')),
+  'error 42501', 'someone without the job is refused as such, and learns nothing about its files');
+select is(
+  pg_temp.limit_attempt('a_dispatcher',
+    pg_temp.row_sql('a_tech2', gen_random_uuid(), 'a_dispatcher')),
+  'accepted', 'another job of the company has its own ten');
+
+delete from public.job_files where id = pg_temp.fid(10);
+select is(
+  pg_temp.limit_attempt('a_dispatcher',
+    format(
+      'insert into public.job_files (id, company_id, job_id, object_path, original_name,
+         content_type, size_bytes, uploaded_by)
+       select i.id, %L, %L, %L || i.id || ''.png'', ''photo.png'', ''image/png'', 68, %L
+       from (select gen_random_uuid() as id from generate_series(1, 2)) i',
+      tests.company('a'), tests.job('a_tech1'),
+      tests.company('a') || '/' || tests.job('a_tech1') || '/', tests.uid('a_dispatcher'))),
+  'error P0004', 'one statement cannot take a job past ten either');
+select is(
+  (select count(*)::int from public.job_files where job_id = tests.job('a_tech1')), 9,
+  'and it leaves the job as it was');
+
+-- Deleting what the files hang on
+
+select pg_temp.store(pg_temp.path('a_tech1', pg_temp.fid(1)));
+select is(
+  tests.effect('a_admin',
+    format('delete from public.jobs where id = %L', tests.job('a_tech1')),
+    format('select count(*)::text from public.job_files where job_id = %L',
+      tests.job('a_tech1'))),
+  '0', 'deleting a job removes the rows of its files, stored objects or not');
+select is(
+  (select count(*)::int from storage.objects
+   where bucket_id = 'job-files' and name = pg_temp.path('a_tech1', pg_temp.fid(1))),
+  1, 'its objects stay, as the database cannot delete stored bytes');
+select is(
+  tests.read_as(w, $$ select name from storage.objects where bucket_id = 'job-files' $$),
+  '{}', tests.who(w) || ' cannot reach the object of a deleted job')
+from unnest(array['a_admin', 'a_manager', 'a_tech1']) w;
+select is(
+  pg_temp.would_affect('a_admin',
+    pg_temp.drop_object(pg_temp.path('a_tech1', pg_temp.fid(1)))),
+  '0', 'not even an admin, who leaves it to the reset of the bucket');
+
+delete from public.companies where id = tests.company('a');
+select is(
+  (select count(*)::int from public.job_files where company_id = tests.company('a')), 0,
+  'deleting a company removes the rows of its files');
+
+select * from finish();
+rollback;

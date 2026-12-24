@@ -1,6 +1,6 @@
 -- Schema-wide rules, so that a table or view added later cannot silently skip them.
 begin;
-select plan(50);
+select plan(59);
 select tests.create_fixture();
 
 create function pg_temp.tables_without_rls() returns setof text language sql as $$
@@ -98,9 +98,20 @@ create function pg_temp.functions_open_to_anon() returns setof text language sql
   where has_function_privilege('anon', oid, 'execute')
 $$;
 
+-- storage.objects is not this project's table: every bucket shares it and anon holds grants on it.
+-- So each policy of the project names signed-in users and starts with its bucket, joined to the
+-- rest by "and", and none allows an update.
+create function pg_temp.unrestricted_storage_policies() returns setof text language sql as $$
+  select policyname::text from pg_policies
+  where schemaname = 'storage'
+    and (roles <> array['authenticated']::name[]
+      or cmd not in ('SELECT', 'INSERT', 'DELETE')
+      or coalesce(qual, with_check) !~ '^\(\(bucket_id = ''job-files''::text\) AND ')
+$$;
+
 select has_table('public'::name, t::name, 'table public.' || t || ' exists')
 from unnest(array['companies', 'memberships', 'inquiries', 'jobs', 'inbound_events',
-  'reply_drafts', 'outbox']) t;
+  'reply_drafts', 'outbox', 'job_files']) t;
 
 select is_empty('select pg_temp.tables_without_rls()',
   'every table in schema public has row-level security enabled');
@@ -167,6 +178,18 @@ select is_empty(
      where has_any_column_privilege(r, 'public.' || t, 'insert, update') $$,
   'no API role may write even a single column of a draft or an outbox row');
 
+-- A file is added and removed, never changed.
+select table_privs_are('public', 'job_files', 'authenticated',
+  array['SELECT', 'INSERT', 'DELETE'],
+  'signed-in users hold exactly select, insert and delete on job_files');
+select table_privs_are('public', 'job_files', 'service_role', array['SELECT'],
+  'the service_role role may only select job_files');
+select ok(not has_any_column_privilege('authenticated', 'public.job_files', 'update'),
+  'signed-in users cannot update even a single column of a file');
+
+select is_empty('select pg_temp.unrestricted_storage_policies()',
+  'every policy on storage is for signed-in users, on the job-files bucket, and none updates');
+
 -- Helper functions of the policies.
 select has_function('private', 'my_company_ids', array[]::text[],
   'private.my_company_ids() exists');
@@ -227,6 +250,22 @@ select ok('guard_probe_signed_in' in (select pg_temp.definer_functions_beyond_se
   'the guard reports a security definer function for signed-in users that is not allow-listed');
 select ok('decide_reply_draft' in (select pg_temp.definer_functions_beyond_service_role()),
   'the guard still reports an allow-listed function that another role may execute');
+
+create policy guard_probe_any_bucket on storage.objects for select to authenticated using (true);
+create policy guard_probe_either on storage.objects for select to authenticated
+  using ((bucket_id = 'job-files' and name <> '') or name <> '');
+create policy guard_probe_public on storage.objects for select
+  using (bucket_id = 'job-files' and name <> '');
+create policy guard_probe_update on storage.objects for update to authenticated
+  using (bucket_id = 'job-files' and name <> '');
+select ok(p in (select pg_temp.unrestricted_storage_policies()),
+  'the guard reports the storage policy ' || p)
+from unnest(array['guard_probe_any_bucket', 'guard_probe_either', 'guard_probe_public',
+  'guard_probe_update']) p;
+drop policy guard_probe_any_bucket on storage.objects;
+drop policy guard_probe_either on storage.objects;
+drop policy guard_probe_public on storage.objects;
+drop policy guard_probe_update on storage.objects;
 
 select * from finish();
 rollback;
