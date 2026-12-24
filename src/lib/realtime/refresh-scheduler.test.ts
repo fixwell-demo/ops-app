@@ -99,21 +99,21 @@ describe('createHighlights', () => {
 describe('createStatusHandler', () => {
   const setup = () => {
     const states: LiveState[] = [];
-    const onResubscribe = vi.fn();
+    const onLive = vi.fn();
     const handle = createStatusHandler({
       onState: (state) => states.push(state),
-      onResubscribe,
+      onLive,
     });
-    return { handle, onResubscribe, state: () => states.at(-1) };
+    return { handle, onLive, state: () => states.at(-1) };
   };
 
-  it('is live once subscribed, without a refresh the first time', () => {
-    const { handle, state, onResubscribe } = setup();
+  it('refreshes once when first subscribed: a change may have come before the join', () => {
+    const { handle, state, onLive } = setup();
 
     handle(SUBSCRIBED);
 
     expect(state()).toBe('live');
-    expect(onResubscribe).not.toHaveBeenCalled();
+    expect(onLive).toHaveBeenCalledTimes(1);
   });
 
   it.each([CHANNEL_ERROR, TIMED_OUT])('%s before the first subscription: unavailable', (status) => {
@@ -127,28 +127,28 @@ describe('createStatusHandler', () => {
   it.each([CHANNEL_ERROR, TIMED_OUT])(
     '%s after it: reconnecting, then one refresh on the way back',
     (status) => {
-      const { handle, state, onResubscribe } = setup();
+      const { handle, state, onLive } = setup();
 
       handle(SUBSCRIBED);
       handle(status);
       handle(status);
       expect(state()).toBe('reconnecting');
-      expect(onResubscribe).not.toHaveBeenCalled();
+      expect(onLive).toHaveBeenCalledTimes(1);
 
       handle(SUBSCRIBED);
       expect(state()).toBe('live');
-      expect(onResubscribe).toHaveBeenCalledTimes(1);
+      expect(onLive).toHaveBeenCalledTimes(2);
     },
   );
 
-  it('does not refresh when the very first join only succeeds on a retry', () => {
-    const { handle, state, onResubscribe } = setup();
+  it('refreshes when the very first join only succeeds on a retry', () => {
+    const { handle, state, onLive } = setup();
 
     handle(CHANNEL_ERROR);
     handle(SUBSCRIBED);
 
     expect(state()).toBe('live');
-    expect(onResubscribe).not.toHaveBeenCalled();
+    expect(onLive).toHaveBeenCalledTimes(1);
   });
 
   it('is unavailable when the channel is closed, since nothing rejoins it', () => {

@@ -78,18 +78,21 @@ export type LiveState = 'connecting' | 'live' | 'reconnecting' | 'unavailable';
  */
 export function createStatusHandler({
   onState,
-  onResubscribe,
+  onLive,
 }: {
   onState: (state: LiveState) => void;
-  /** Messages sent while the channel was away are gone: the data has to be read again. */
-  onResubscribe: () => void;
+  /**
+   * On every subscription, the first one too: what changed while the channel was not joined
+   * sent nothing here, so the data has to be read again.
+   */
+  onLive: () => void;
 }) {
   let subscribedBefore = false;
 
   return (status: `${REALTIME_SUBSCRIBE_STATES}`) => {
     switch (status) {
       case 'SUBSCRIBED':
-        if (subscribedBefore) onResubscribe();
+        onLive();
         subscribedBefore = true;
         onState('live');
         break;

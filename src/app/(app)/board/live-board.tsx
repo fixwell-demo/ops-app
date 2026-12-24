@@ -36,7 +36,7 @@ export function LiveBoard({ topic, children }: { topic: string; children: ReactN
     const highlights = createHighlights(setChanged);
     const handleStatus = createStatusHandler({
       onState: setState,
-      onResubscribe: scheduler.schedule,
+      onLive: scheduler.schedule,
     });
     let channel: RealtimeChannel | undefined;
     let disposed = false;
@@ -69,8 +69,15 @@ export function LiveBoard({ topic, children }: { topic: string; children: ReactN
       if (!disposed) setState('unavailable');
     });
 
+    // A page brought back from the back/forward cache shows what it showed when it was left.
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) scheduler.schedule();
+    };
+    window.addEventListener('pageshow', onPageShow);
+
     return () => {
       disposed = true;
+      window.removeEventListener('pageshow', onPageShow);
       scheduler.dispose();
       highlights.dispose();
       if (channel) void supabase.removeChannel(channel);
