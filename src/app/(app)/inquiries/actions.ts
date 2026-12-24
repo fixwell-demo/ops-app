@@ -3,7 +3,14 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import type { ActionResult } from '@/lib/action-result';
-import { authorize, failed, NOT_ALLOWED, NOT_FOUND, parseForm } from '@/lib/server-action';
+import {
+  authorize,
+  failed,
+  NOT_ALLOWED,
+  NOT_FOUND,
+  nothingUpdated,
+  parseForm,
+} from '@/lib/server-action';
 import { createClient } from '@/lib/supabase/server';
 import {
   createInquirySchema,
@@ -61,9 +68,16 @@ export async function updateInquiryStatus(
     .update({ status: input.data.status })
     .eq('id', input.data.id)
     .eq('company_id', session.companyId)
+    .eq('updated_at', input.data.updatedAt)
     .select('id');
   if (error) return failed('Changing an inquiry status', error);
-  if (!data?.length) return NOT_FOUND;
+  if (!data?.length) {
+    return nothingUpdated(supabase, 'inquiries', {
+      id: input.data.id,
+      companyId: session.companyId,
+      version: input.data.updatedAt,
+    });
+  }
 
   revalidateInquiry(input.data.id);
   return { ok: true };

@@ -64,9 +64,15 @@ describe('the other inquiry inputs', () => {
   });
 
   it('checks a status change', () => {
-    expect(updateStatusSchema.safeParse({ id: ID, status: 'closed' }).success).toBe(true);
-    expect(updateStatusSchema.safeParse({ id: ID, status: 'lost' }).success).toBe(false);
-    expect(updateStatusSchema.safeParse({ id: 'x', status: 'closed' }).success).toBe(false);
+    const change = { id: ID, status: 'closed', updatedAt: '2027-07-01T09:30:00.123456+00:00' };
+    const accepts = (other: object) =>
+      updateStatusSchema.safeParse({ ...change, ...other }).success;
+
+    expect(updateStatusSchema.parse(change)).toEqual(change);
+    expect(accepts({ status: 'lost' })).toBe(false);
+    expect(accepts({ id: 'x' })).toBe(false);
+    expect(accepts({ updatedAt: undefined })).toBe(false);
+    expect(accepts({ updatedAt: '2027-07-01' })).toBe(false);
   });
 
   it('requires a title and an address for a job', () => {

@@ -19,3 +19,9 @@ export const text = (max: number) =>
 
 /** May be left empty, and is stored as null then. */
 export const optionalText = (max: number) => text(max).transform((value) => value || null);
+
+/**
+ * The `updated_at` of the record a form was filled from. The string is passed on as it came:
+ * parsing it would lose the database's microseconds.
+ */
+export const version = z.iso.datetime({ offset: true, error: 'Reload the page and try again.' });

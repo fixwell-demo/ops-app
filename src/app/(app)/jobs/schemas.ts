@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Constants } from '@/lib/database.types';
-import { optionalText, requiredText, text } from '@/lib/form-schemas';
+import { optionalText, requiredText, text, version } from '@/lib/form-schemas';
 import { fromDateTimeInput } from '@/lib/format';
 
 const { job_status, service_type } = Constants.public.Enums;
@@ -25,6 +25,7 @@ export const updateJobSchema = z.object({
   scheduledFor,
   assignedTo: optionalText(36).pipe(z.uuid('Choose a technician from the list.').nullable()),
   status: z.enum(job_status, 'Choose a status.'),
+  updatedAt: version,
 });
 
 export const deleteJobSchema = z.object({ id: jobIdSchema });
@@ -33,6 +34,7 @@ export const progressSchema = z.object({
   id: jobIdSchema,
   status: z.enum(['in_progress', 'done'], 'Choose the next step.'),
   notes: text(5000),
+  updatedAt: version,
 });
 
 /** The status search param of the list: anything else means no filter. */

@@ -27,6 +27,7 @@ export function EditJobForm({ job, scheduledFor, technicians }: EditJobFormProps
       {/* Keyed by the last write, so the fields show what is stored, not what was sent. */}
       <form key={job.updated_at} {...formProps} className="space-y-4">
         <input type="hidden" name="id" value={job.id} />
+        <input type="hidden" name="updatedAt" value={job.updated_at} />
         <Field label="Title" name="title" required defaultValue={job.title} error={errors?.title} />
         <Field
           label="Service"

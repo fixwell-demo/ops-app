@@ -19,6 +19,13 @@ const TECH = '11111111-0000-4000-8000-000000000004';
 const NOT_ALLOWED = { ok: false, error: 'Not allowed.' };
 const NOT_FOUND = { ok: false, error: 'Not found.' };
 const BAD_STEP = { ok: false, error: 'That change is not allowed.' };
+const CHANGED = {
+  ok: false,
+  error: 'This job changed while you were editing. Reload the page and try again.',
+};
+// As the database returns it, microseconds and all.
+const VERSION = '2027-07-01T09:30:00.123456+00:00';
+const LATER = '2027-07-01T09:31:00.654321+00:00';
 
 const edit = {
   id: ID,
@@ -28,8 +35,9 @@ const edit = {
   scheduledFor: '',
   assignedTo: '',
   status: 'scheduled',
+  updatedAt: VERSION,
 };
-const progress = { id: ID, status: 'in_progress', notes: 'Started.' };
+const progress = { id: ID, status: 'in_progress', notes: 'Started.', updatedAt: VERSION };
 
 let supabase: ReturnType<typeof fakeSupabase>;
 function signedInAs(role: Role | null) {
@@ -93,7 +101,7 @@ describe('updateJob', () => {
       expect.objectContaining({
         table: 'jobs',
         values: expect.objectContaining({ status: saved, assigned_to: assignedTo || null }),
-        filters: { id: ID, company_id: COMPANY_ID },
+        filters: { id: ID, company_id: COMPANY_ID, updated_at: VERSION },
       }),
     ]);
     expect(revalidatePath).toHaveBeenCalledWith(`/jobs/${ID}`);
@@ -118,11 +126,25 @@ describe('updateJob', () => {
     expect(supabase.writes()).toEqual([]);
   });
 
-  it('answers Not found when no row was affected', async () => {
+  it('answers Not found when the job is gone', async () => {
     supabase.respond('jobs.update', { data: [] });
 
     expect(await save({})).toEqual(NOT_FOUND);
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('refuses a form that is older than the job', async () => {
+    supabase.respond('jobs.update', { data: [] });
+    supabase.respond('jobs.select', { data: { updated_at: LATER } });
+
+    expect(await save({})).toEqual(CHANGED);
+    expect(supabase.queries.at(-1)?.filters).toEqual({ id: ID, company_id: COMPANY_ID });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('asks for a timestamp as the version', async () => {
+    expect(await save({ updatedAt: 'yesterday' })).toHaveProperty('fieldErrors.updatedAt');
+    expect(supabase.queries).toEqual([]);
   });
 });
 
@@ -145,7 +167,8 @@ describe('deleteJob', () => {
 
 describe('updateJobProgress', () => {
   const step = (status: string) => updateJobProgress(null, formData({ ...progress, status }));
-  const currently = (status: string) => supabase.respond('jobs.select', { data: { status } });
+  const currently = (status: string, updatedAt = VERSION) =>
+    supabase.respond('jobs.select', { data: { status, updated_at: updatedAt } });
 
   beforeEach(() => {
     signedInAs('technician');
@@ -163,7 +186,7 @@ describe('updateJobProgress', () => {
       expect.objectContaining({
         values: { status: to, notes: 'Started.' },
         // The current status is a filter too, so a change made meanwhile is not overwritten.
-        filters: { id: ID, company_id: COMPANY_ID, status: from },
+        filters: { id: ID, company_id: COMPANY_ID, status: from, updated_at: VERSION },
       }),
     ]);
   });
@@ -187,8 +210,23 @@ describe('updateJobProgress', () => {
     expect(supabase.writes()).toEqual([]);
   });
 
-  it('answers Not found when no row was affected', async () => {
-    currently('assigned');
+  it('refuses a form that is older than the job, without writing', async () => {
+    currently('assigned', LATER);
+
+    expect(await step('in_progress')).toEqual(CHANGED);
+    expect(supabase.writes()).toEqual([]);
+  });
+
+  it('refuses when the job changes between the read and the write', async () => {
+    currently('assigned', LATER);
+    supabase.respondOnce('jobs.select', { data: { status: 'assigned', updated_at: VERSION } });
+    supabase.respond('jobs.update', { data: [] });
+
+    expect(await step('in_progress')).toEqual(CHANGED);
+  });
+
+  it('answers Not found when the job goes between the read and the write', async () => {
+    supabase.respondOnce('jobs.select', { data: { status: 'assigned', updated_at: VERSION } });
     supabase.respond('jobs.update', { data: [] });
 
     expect(await step('in_progress')).toEqual(NOT_FOUND);

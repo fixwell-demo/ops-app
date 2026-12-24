@@ -24,6 +24,7 @@ export function ProgressForm({ job }: { job: Job }) {
       {step && (
         <form key={job.updated_at} {...formProps} className="space-y-4">
           <input type="hidden" name="id" value={job.id} />
+          <input type="hidden" name="updatedAt" value={job.updated_at} />
           <input type="hidden" name="status" value={step.status} />
           <Field
             label="Notes"

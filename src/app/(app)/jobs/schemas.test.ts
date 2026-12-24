@@ -11,6 +11,7 @@ const valid = {
   scheduledFor: '2027-07-15T10:30',
   assignedTo: TECH,
   status: 'assigned',
+  updatedAt: '2027-07-01T09:30:00.123456+00:00',
 };
 const accepts = (change: Partial<Record<keyof typeof valid, unknown>>) =>
   updateJobSchema.safeParse({ ...valid, ...change }).success;
@@ -45,21 +46,31 @@ describe('updateJobSchema', () => {
 });
 
 describe('progressSchema', () => {
+  const { updatedAt } = valid;
+
   it('accepts the two steps forward, with notes', () => {
-    expect(progressSchema.parse({ id: ID, status: 'in_progress', notes: 'a\r\nb' })).toEqual({
+    expect(
+      progressSchema.parse({ id: ID, status: 'in_progress', notes: 'a\r\nb', updatedAt }),
+    ).toEqual({
+      updatedAt,
       id: ID,
       status: 'in_progress',
       notes: 'a\nb',
     });
-    expect(progressSchema.safeParse({ id: ID, status: 'done', notes: '' }).success).toBe(true);
+    expect(progressSchema.safeParse({ id: ID, status: 'done', notes: '', updatedAt }).success).toBe(
+      true,
+    );
   });
 
   it('rejects other statuses and long notes', () => {
     for (const status of ['scheduled', 'assigned', 'cancelled']) {
-      expect(progressSchema.safeParse({ id: ID, status, notes: '' }).success).toBe(false);
+      expect(progressSchema.safeParse({ id: ID, status, notes: '', updatedAt }).success).toBe(
+        false,
+      );
     }
     expect(
-      progressSchema.safeParse({ id: ID, status: 'done', notes: 'a'.repeat(5001) }).success,
+      progressSchema.safeParse({ id: ID, status: 'done', notes: 'a'.repeat(5001), updatedAt })
+        .success,
     ).toBe(false);
   });
 });

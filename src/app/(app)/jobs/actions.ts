@@ -3,7 +3,16 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import type { ActionResult } from '@/lib/action-result';
-import { authorize, failed, invalid, NOT_ALLOWED, NOT_FOUND, parseForm } from '@/lib/server-action';
+import {
+  authorize,
+  changed,
+  failed,
+  invalid,
+  NOT_ALLOWED,
+  NOT_FOUND,
+  nothingUpdated,
+  parseForm,
+} from '@/lib/server-action';
 import { createClient } from '@/lib/supabase/server';
 import { nextProgressStep, statusForAssignee } from './rules';
 import { deleteJobSchema, progressSchema, updateJobSchema } from './schemas';
@@ -24,7 +33,8 @@ export async function updateJob(
   const session = await authorize('job:write');
   if (!session) return NOT_ALLOWED;
 
-  const { id, title, serviceType, address, scheduledFor, assignedTo, status } = input.data;
+  const { id, title, serviceType, address, scheduledFor, assignedTo, status, updatedAt } =
+    input.data;
   const supabase = await createClient();
 
   if (assignedTo) {
@@ -53,9 +63,17 @@ export async function updateJob(
     })
     .eq('id', id)
     .eq('company_id', session.companyId)
+    // Every field is written, so a form from before someone else's write would undo it.
+    .eq('updated_at', updatedAt)
     .select('id');
   if (error) return failed('Updating a job', error);
-  if (!data?.length) return NOT_FOUND;
+  if (!data?.length) {
+    return nothingUpdated(supabase, 'jobs', {
+      id,
+      companyId: session.companyId,
+      version: updatedAt,
+    });
+  }
 
   revalidateJob(id);
   return { ok: true };
@@ -93,17 +111,19 @@ export async function updateJobProgress(
   const session = await authorize('job:progress');
   if (!session) return NOT_ALLOWED;
 
-  const { id, status, notes } = input.data;
+  const { id, status, notes, updatedAt } = input.data;
   const supabase = await createClient();
   // Row-level security hides other people's jobs from a technician.
   const job = await supabase
     .from('jobs')
-    .select('status')
+    .select('status, updated_at')
     .eq('id', id)
     .eq('company_id', session.companyId)
     .maybeSingle();
   if (job.error) return failed('Reading a job', job.error);
   if (!job.data) return NOT_FOUND;
+  // Before the step check: what a stale page asks for may no longer be a step at all.
+  if (job.data.updated_at !== updatedAt) return changed('jobs');
   if (nextProgressStep(job.data.status)?.status !== status) return BAD_STEP;
 
   const { data, error } = await supabase
@@ -112,12 +132,19 @@ export async function updateJobProgress(
     .eq('id', id)
     .eq('company_id', session.companyId)
     .eq('status', job.data.status)
+    .eq('updated_at', updatedAt)
     .select('id');
   if (error) {
     const answer = failed('Updating job progress', error);
     return error.code === '42501' ? BAD_STEP : answer;
   }
-  if (!data?.length) return NOT_FOUND;
+  if (!data?.length) {
+    return nothingUpdated(supabase, 'jobs', {
+      id,
+      companyId: session.companyId,
+      version: updatedAt,
+    });
+  }
 
   revalidateJob(id);
   return { ok: true };

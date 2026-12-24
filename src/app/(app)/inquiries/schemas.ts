@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Constants } from '@/lib/database.types';
-import { optionalText, requiredText } from '@/lib/form-schemas';
+import { optionalText, requiredText, version } from '@/lib/form-schemas';
 
 const { inquiry_source, inquiry_status, service_type } = Constants.public.Enums;
 
@@ -18,6 +18,7 @@ export const createInquirySchema = z.object({
 export const updateStatusSchema = z.object({
   id: inquiryIdSchema,
   status: z.enum(inquiry_status, 'Choose a status.'),
+  updatedAt: version,
 });
 
 export const deleteInquirySchema = z.object({ id: inquiryIdSchema });

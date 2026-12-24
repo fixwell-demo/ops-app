@@ -23,6 +23,7 @@ export function StatusForm({ id, status, version }: StatusFormProps) {
       <FormMessage error={failure?.error} saved={saved} />
       <form key={version} {...formProps} className="flex flex-wrap items-end gap-3">
         <input type="hidden" name="id" value={id} />
+        <input type="hidden" name="updatedAt" value={version} />
         <Field
           label="Status"
           name="status"

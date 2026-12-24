@@ -28,6 +28,12 @@ const inquiry = {
   source: 'phone',
   message: 'Water under the sink.',
 };
+const CHANGED = {
+  ok: false,
+  error: 'This inquiry changed while you were editing. Reload the page and try again.',
+};
+const VERSION = '2027-07-01T09:30:00.123456+00:00';
+const LATER = '2027-07-01T09:31:00.654321+00:00';
 const job = { inquiryId: ID, title: 'Fix the sink', address: '1 Quay, Northbay' };
 
 let supabase: ReturnType<typeof fakeSupabase>;
@@ -50,7 +56,7 @@ const actions = [
   {
     name: 'updateInquiryStatus',
     action: updateInquiryStatus,
-    fields: { id: ID, status: 'closed' },
+    fields: { id: ID, status: 'closed', updatedAt: VERSION },
     hidden: ['technician'],
   },
   {
@@ -126,16 +132,18 @@ describe.each([
   {
     name: 'updateInquiryStatus',
     action: updateInquiryStatus,
-    fields: { id: ID, status: 'closed' },
+    fields: { id: ID, status: 'closed', updatedAt: VERSION },
     key: 'inquiries.update' as const,
+    version: { updated_at: VERSION },
   },
   {
     name: 'deleteInquiry',
     action: deleteInquiry,
     fields: { id: ID },
     key: 'inquiries.delete' as const,
+    version: {},
   },
-])('$name', ({ action, fields, key }) => {
+])('$name', ({ action, fields, key, version }) => {
   it('answers Not found when no row was affected', async () => {
     supabase.respond(key, { data: [] });
 
@@ -148,8 +156,27 @@ describe.each([
 
     await action(null, formData(fields as Record<string, string>)).catch(() => {});
 
-    expect(supabase.writes()[0]?.filters).toEqual({ id: ID, company_id: COMPANY_ID });
+    expect(supabase.writes()[0]?.filters).toEqual({ id: ID, company_id: COMPANY_ID, ...version });
     expect(revalidatePath).toHaveBeenCalledWith('/inquiries');
+  });
+});
+
+describe('updateInquiryStatus on a stale page', () => {
+  const save = (updatedAt: string) =>
+    updateInquiryStatus(null, formData({ id: ID, status: 'closed', updatedAt }));
+
+  it('refuses a form that is older than the inquiry', async () => {
+    supabase.respond('inquiries.update', { data: [] });
+    supabase.respond('inquiries.select', { data: { updated_at: LATER } });
+
+    expect(await save(VERSION)).toEqual(CHANGED);
+    expect(supabase.queries.at(-1)?.filters).toEqual({ id: ID, company_id: COMPANY_ID });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('asks for a timestamp as the version', async () => {
+    expect(await save('yesterday')).toHaveProperty('fieldErrors.updatedAt');
+    expect(supabase.queries).toEqual([]);
   });
 });
 

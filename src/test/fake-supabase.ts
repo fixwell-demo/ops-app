@@ -20,6 +20,7 @@ export type Query = {
 export function fakeSupabase(role: Role | null) {
   const queries: Query[] = [];
   const results = new Map<string, Result>();
+  const queued = new Map<string, Result[]>();
 
   function from(table: string) {
     const query: Query = { table, operation: 'select', filters: {} };
@@ -38,7 +39,8 @@ export function fakeSupabase(role: Role | null) {
         };
       }
       queries.push(query);
-      return results.get(`${table}.${query.operation}`) ?? { data: null, error: null };
+      const key = `${table}.${query.operation}`;
+      return queued.get(key)?.shift() ?? results.get(key) ?? { data: null, error: null };
     };
     const write = (operation: Operation, values?: unknown) => {
       query.operation = operation;
@@ -82,6 +84,9 @@ export function fakeSupabase(role: Role | null) {
     writes: () => queries.filter((query) => query.operation !== 'select'),
     respond: (key: `${string}.${Operation}`, result: Partial<Result>) =>
       results.set(key, { data: null, error: null, ...result }),
+    /** Answers one query, ahead of the standing answer of `respond`. */
+    respondOnce: (key: `${string}.${Operation}`, result: Partial<Result>) =>
+      queued.set(key, [...(queued.get(key) ?? []), { data: null, error: null, ...result }]),
   };
 }
 

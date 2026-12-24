@@ -111,3 +111,38 @@ test('an incomplete inquiry shows field errors and is not created', async ({ pag
   await expect(records(page).first()).toBeVisible();
   await expect(page.getByRole('main')).not.toContainText(customer);
 });
+
+test('a save from a page that is out of date is refused', async ({ page, browser }) => {
+  test.slow();
+  const marker = uniqueMarker();
+  const title = `${marker} Job`;
+
+  await signInAs(page, 'fixwell.dispatcher');
+  await createInquiry(page, `${marker} Customer`);
+  const jobPath = await createJob(page, title);
+  await page.getByLabel('Assignee').selectOption({ label: 'Sam Okafor' });
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(headerBadge(page, 'Assigned')).toBeVisible();
+  // The dispatcher's edit page is now loaded with the job as it is: assigned.
+  await page.reload();
+  await expectScreen(page, title);
+
+  const technicianContext = await browser.newContext();
+  const technician = await technicianContext.newPage();
+  await signInAs(technician, 'fixwell.tech1');
+  await technician.goto(jobPath);
+  await technician.getByRole('button', { name: 'Start job' }).click();
+  await expect(headerBadge(technician, 'In progress')).toBeVisible();
+
+  await page.getByLabel('Address').fill('2 Corrected Quay, Northbay');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(
+    page.getByText('This job changed while you were editing. Reload the page and try again.'),
+  ).toBeVisible();
+
+  await page.reload();
+  await expectScreen(page, title);
+  await expect(headerBadge(page, 'In progress')).toBeVisible();
+  await expect(detail(page, '1 Test Quay, Northbay')).toBeVisible();
+  await technicianContext.close();
+});
