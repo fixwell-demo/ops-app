@@ -1,5 +1,7 @@
 # Fixwell operations app
 
+[![CI](https://github.com/fixwell-demo/ops-app/actions/workflows/ci.yml/badge.svg)](https://github.com/fixwell-demo/ops-app/actions/workflows/ci.yml)
+
 The back-office app of the fictional Fixwell Home Services: inquiries, jobs, approvals and deposits. Next.js, Supabase, Stripe Connect (test mode).
 
 Part of the **Fixwell demo lab** by Andrei Hurjui. Fixwell is a fictional company
@@ -30,7 +32,34 @@ its source and tests are.
 
 ## Running it locally
 
-Coming with the first slice: one command to start it and one to run all tests.
+Prerequisites: Node 22 and Docker.
+
+```sh
+npm ci
+npm run db:start
+npm run dev
+```
+
+Then open http://localhost:3100.
+
+## Tests
+
+With Docker running and the database started (`npm run db:start`), one command runs
+everything:
+
+```sh
+npm run check
+```
+
+It covers:
+
+- ESLint
+- TypeScript type check
+- Prettier formatting
+- Vitest unit tests
+- A bundle check that no server-only secret reaches client JavaScript
+- pgTAP database tests
+- Playwright on desktop and on a 375 px phone viewport
 
 ## Configuration
 

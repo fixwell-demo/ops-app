@@ -20,7 +20,8 @@
     "db:start": "supabase db start",
     "db:stop": "supabase stop",
     "test:db": "supabase test db",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "check": "npm run lint && npm run typecheck && npm run format:check && npm test && npm run verify:bundle && npm run test:db && npm run test:e2e"
   },
   "dependencies": {
     "next": "^16.5.3",
