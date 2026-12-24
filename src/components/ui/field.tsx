@@ -1,6 +1,6 @@
 import { useId, type ComponentProps, type ReactNode } from 'react';
 
-type Shared = { label: string; name: string; error?: string[] };
+type Shared = { label: string; name: string; error?: string[]; hint?: string };
 
 type FieldProps = Shared &
   (
@@ -19,16 +19,17 @@ function withoutAs<T extends { as?: string }>(props: T): Omit<T, 'as'> {
   return rest;
 }
 
-export function Field({ label, error, ...props }: FieldProps) {
+export function Field({ label, error, hint, ...props }: FieldProps) {
   const generated = useId();
   const id = props.id ?? generated;
   const errorId = `${id}-error`;
+  const hintId = `${id}-hint`;
   const invalid = error !== undefined && error.length > 0;
   const control = {
     id,
     className: `${CONTROL} ${props.className ?? ''}`,
     'aria-invalid': invalid || undefined,
-    'aria-describedby': invalid ? errorId : undefined,
+    'aria-describedby': [hint && hintId, invalid && errorId].filter(Boolean).join(' ') || undefined,
   };
 
   function renderControl() {
@@ -43,6 +44,11 @@ export function Field({ label, error, ...props }: FieldProps) {
         {label}
       </label>
       {renderControl()}
+      {hint && (
+        <p id={hintId} className="mt-1 text-sm text-slate-600">
+          {hint}
+        </p>
+      )}
       {invalid && (
         <p id={errorId} className="mt-1 text-sm text-red-700">
           {error.join(' ')}

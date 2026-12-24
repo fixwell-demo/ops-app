@@ -1,10 +1,14 @@
 import type { Database } from '@/lib/database.types';
-import { INQUIRY_STATUS_LABELS, JOB_STATUS_LABELS } from '@/lib/labels';
+import { DRAFT_STATUS_LABELS, INQUIRY_STATUS_LABELS, JOB_STATUS_LABELS } from '@/lib/labels';
 
 type Enums = Database['public']['Enums'];
-type Status = Enums['inquiry_status'] | Enums['job_status'];
+type Status = Enums['inquiry_status'] | Enums['job_status'] | Enums['draft_status'];
 
-const LABELS: Record<Status, string> = { ...INQUIRY_STATUS_LABELS, ...JOB_STATUS_LABELS };
+const LABELS: Record<Status, string> = {
+  ...INQUIRY_STATUS_LABELS,
+  ...JOB_STATUS_LABELS,
+  ...DRAFT_STATUS_LABELS,
+};
 
 const COLOURS: Record<Status, string> = {
   new: 'bg-sky-100 text-sky-900',
@@ -16,6 +20,9 @@ const COLOURS: Record<Status, string> = {
   in_progress: 'bg-amber-100 text-amber-900',
   done: 'bg-emerald-100 text-emerald-900',
   cancelled: 'bg-slate-200 text-slate-800',
+  pending: 'bg-amber-100 text-amber-900',
+  approved: 'bg-emerald-100 text-emerald-900',
+  rejected: 'bg-red-100 text-red-900',
 };
 
 export function Badge({ status }: { status: Status }) {

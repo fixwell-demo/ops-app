@@ -32,3 +32,14 @@ export const JOB_STATUS_LABELS: Record<Enums['job_status'], string> = {
   done: 'Done',
   cancelled: 'Cancelled',
 };
+
+export const DRAFT_STATUS_LABELS: Record<Enums['draft_status'], string> = {
+  pending: 'Pending',
+  approved: 'Approved',
+  rejected: 'Rejected',
+};
+
+export const DRAFT_ORIGIN_LABELS: Record<Enums['draft_origin'], string> = {
+  fixture: 'Sample draft',
+  ai_desk: 'Drafted automatically',
+};

@@ -49,3 +49,23 @@ describe('the inquiry page', () => {
     expect(html.includes('href="/jobs/job-1"')).toBe(links);
   });
 });
+
+describe('the Reply block of the inquiry page', () => {
+  it('links each draft of the inquiry with its status', async () => {
+    supabase.respond('reply_drafts.select', {
+      data: [{ id: 'draft-1', origin: 'fixture', status: 'pending', created_at: row.created_at }],
+    });
+
+    const html = await render('new');
+
+    expect(html).toContain('href="/approvals/draft-1"');
+    expect(html).toContain('Sample draft');
+    expect(html).toContain('Pending');
+  });
+
+  it('is left out when there is no draft', async () => {
+    supabase.respond('reply_drafts.select', { data: [] });
+
+    expect(await render('new')).not.toContain('>Reply</h2>');
+  });
+});

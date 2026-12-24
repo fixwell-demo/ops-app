@@ -8,7 +8,9 @@ export type Action =
   | 'job:write'
   | 'job:delete'
   | 'job:progress'
-  | 'board:read';
+  | 'board:read'
+  | 'draft:read'
+  | 'draft:decide';
 
 const OFFICE: readonly Action[] = [
   'inquiry:read',
@@ -17,8 +19,9 @@ const OFFICE: readonly Action[] = [
   'job:write',
   'job:progress',
   'board:read',
+  'draft:read',
 ];
-const EVERYTHING: readonly Action[] = [...OFFICE, 'inquiry:delete', 'job:delete'];
+const EVERYTHING: readonly Action[] = [...OFFICE, 'inquiry:delete', 'job:delete', 'draft:decide'];
 
 // Mirrors the row-level security policies, which are what actually enforce it.
 const ALLOWED: Record<Role, readonly Action[]> = {

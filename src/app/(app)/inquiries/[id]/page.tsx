@@ -9,7 +9,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { can } from '@/lib/auth/permissions';
 import { requireSession } from '@/lib/auth/session';
 import { formatDateTime } from '@/lib/format';
-import { INQUIRY_SOURCE_LABELS, SERVICE_TYPE_LABELS } from '@/lib/labels';
+import { DRAFT_ORIGIN_LABELS, INQUIRY_SOURCE_LABELS, SERVICE_TYPE_LABELS } from '@/lib/labels';
 import { createClient } from '@/lib/supabase/server';
 import { deleteInquiry } from '../actions';
 import { CreateJobForm } from '../create-job-form';
@@ -24,7 +24,7 @@ export default async function InquiryPage({ params }: { params: Promise<{ id: st
   if (!id.success) notFound();
 
   const supabase = await createClient();
-  const [inquiry, jobs] = await Promise.all([
+  const [inquiry, jobs, drafts] = await Promise.all([
     supabase
       .from('inquiries')
       .select('*')
@@ -37,11 +37,21 @@ export default async function InquiryPage({ params }: { params: Promise<{ id: st
       .eq('inquiry_id', id.data)
       .eq('company_id', companyId)
       .order('created_at', { ascending: true }),
+    can(role, 'draft:read')
+      ? supabase
+          .from('reply_drafts')
+          .select('id, origin, status, created_at')
+          .eq('inquiry_id', id.data)
+          .eq('company_id', companyId)
+          .order('created_at', { ascending: true })
+      : null,
   ]);
   if (inquiry.error) throw new Error(`Reading an inquiry failed: ${inquiry.error.code}`);
   if (jobs.error) throw new Error(`Reading its jobs failed: ${jobs.error.code}`);
+  if (drafts?.error) throw new Error(`Reading its drafts failed: ${drafts.error.code}`);
   if (!inquiry.data) notFound();
   const row = inquiry.data;
+  const replies = drafts?.data ?? [];
 
   return (
     <>
@@ -63,6 +73,27 @@ export default async function InquiryPage({ params }: { params: Promise<{ id: st
         {can(role, 'inquiry:write') && (
           <Card>
             <StatusForm id={row.id} status={row.status} version={row.updated_at} />
+          </Card>
+        )}
+        {replies.length > 0 && (
+          <Card>
+            <h2 className="text-lg font-semibold">Reply</h2>
+            <ul className="mt-2 divide-y divide-slate-200">
+              {replies.map((draft) => (
+                <li
+                  key={draft.id}
+                  className="flex flex-wrap items-center justify-between gap-2 py-1"
+                >
+                  <Link
+                    href={`/approvals/${draft.id}`}
+                    className="flex min-h-11 min-w-0 items-center break-words text-accent underline"
+                  >
+                    {DRAFT_ORIGIN_LABELS[draft.origin]}, {formatDateTime(draft.created_at)}
+                  </Link>
+                  <Badge status={draft.status} />
+                </li>
+              ))}
+            </ul>
           </Card>
         )}
         {showsJobs(row.status) && jobs.data.length > 0 && (

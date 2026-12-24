@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { formatDate, formatDateTime, fromDateTimeInput, toDateTimeInput } from './format';
+import {
+  formatDate,
+  formatDateTime,
+  fromDateTimeInput,
+  toDateTimeInput,
+  formatAge,
+} from './format';
 
 describe('display', () => {
   it('shows a stored UTC instant in Northbay time (Europe/Bucharest)', () => {
@@ -33,5 +39,23 @@ describe('date-time input', () => {
   it('writes a stored instant back the way the input wants it', () => {
     expect(toDateTimeInput('2027-07-15T07:30:00+00:00')).toBe('2027-07-15T10:30');
     expect(toDateTimeInput('2027-01-14T22:00:00Z')).toBe('2027-01-15T00:00');
+  });
+});
+
+describe('formatAge', () => {
+  const now = Date.parse('2027-07-10T12:00:00Z');
+  const ago = (seconds: number) => new Date(now - seconds * 1000).toISOString();
+
+  it.each([
+    [-5, 'less than a minute'],
+    [59, 'less than a minute'],
+    [60, '1 minute'],
+    [59 * 60, '59 minutes'],
+    [60 * 60, '1 hour'],
+    [23 * 60 * 60, '23 hours'],
+    [24 * 60 * 60, '1 day'],
+    [9 * 24 * 60 * 60 + 5, '9 days'],
+  ])('%i seconds: %s', (seconds, age) => {
+    expect(formatAge(ago(seconds), now)).toBe(age);
   });
 });
