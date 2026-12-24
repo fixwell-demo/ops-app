@@ -16,6 +16,8 @@ ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/public ./public
+# Keeps the request proxy from being skipped: see the file.
+COPY deploy/strip-internal-headers.cjs ./
 # The one directory the server writes to. Mount a tmpfs on it when the root is read-only.
 RUN mkdir -p .next/cache && chown 10001:10001 .next/cache
 # The revision changes with every commit, so it comes last.
@@ -24,4 +26,4 @@ LABEL org.opencontainers.image.source="https://github.com/fixwell-demo/ops-app" 
       org.opencontainers.image.revision="$REVISION"
 USER 10001:10001
 EXPOSE 3000
-CMD ["node", "server.js"]
+CMD ["node", "--require", "./strip-internal-headers.cjs", "server.js"]

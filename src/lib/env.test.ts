@@ -10,6 +10,8 @@ const load = () => import('./env');
 
 beforeEach(() => {
   vi.resetModules();
+  // What was reported is kept for the whole process, so a test forgets it itself.
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for('fixwell.env.reported')];
   log.mockReset();
   vi.spyOn(console, 'error').mockImplementation(log);
   vi.stubEnv(URL_NAME, 'http://127.0.0.1:54321');
@@ -38,17 +40,40 @@ describe('supabaseConfig', () => {
     expect(supabaseConfig()?.url).toBe('https://later.example.com');
   });
 
-  it.each([
-    [URL_NAME, undefined],
-    [URL_NAME, ''],
-    [KEY_NAME, undefined],
-    [KEY_NAME, ''],
-  ])('is null, silently, when %s is %j', async (name, value) => {
-    vi.stubEnv(name, value);
+  it.each([undefined, ''])('is null, silently, when both are %j', async (value) => {
+    vi.stubEnv(URL_NAME, value);
+    vi.stubEnv(KEY_NAME, value);
     const { supabaseConfig } = await load();
 
     expect(supabaseConfig()).toBeNull();
     expect(log).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [URL_NAME, undefined, 'test-publishable-value'],
+    [URL_NAME, '', 'test-publishable-value'],
+    [KEY_NAME, undefined, 'http://127.0.0.1:54321'],
+    [KEY_NAME, '', 'http://127.0.0.1:54321'],
+  ])('is null when only %s is %j, naming it once', async (name, value, other) => {
+    vi.stubEnv(name, value);
+    const { supabaseConfig } = await load();
+
+    expect(supabaseConfig()).toBeNull();
+    expect(supabaseConfig()).toBeNull();
+    expect(log).toHaveBeenCalledTimes(1);
+    const message = log.mock.calls.flat().join(' ');
+    expect(message).toContain(name);
+    expect(message).not.toContain(other);
+  });
+
+  // The proxy and the pages are bundled apart, each with a copy of this module.
+  it('reports once per process, not once per copy of the module', async () => {
+    vi.stubEnv(KEY_NAME, undefined);
+    (await load()).supabaseConfig();
+    vi.resetModules();
+    (await load()).supabaseConfig();
+
+    expect(log).toHaveBeenCalledTimes(1);
   });
 
   it.each(['not a url', 'ftp://files.example.com', 'javascript:alert(1)'])(

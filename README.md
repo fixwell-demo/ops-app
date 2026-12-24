@@ -165,8 +165,8 @@ answer 503.
 
 `Dockerfile` builds a self-contained server on port 3000 that runs as an unprivileged user
 with a read-only root filesystem (it needs a tmpfs on `/tmp` and `/app/.next/cache`).
-`deploy/compose.yml` runs it on the server, where the settings come from that project's
-`.env` file. A merge to `main` builds the image, pushes it to GHCR and deploys it.
+`deploy/compose.yml` runs it on the server, where that project's `.env` file needs only
+`SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`; the Compose file sets the rest. A merge to `main` builds the image, pushes it to GHCR and deploys it.
 
 ## Licence
 

@@ -7,6 +7,9 @@ services:
     image: ghcr.io/fixwell-demo/ops-app:${IMAGE_TAG:?}
     restart: unless-stopped
     env_file: .env
+    # Not a secret, so not left to .env. The server takes traffic from Cloudflare only, which
+    # sets this header; X-Forwarded-For would end in Cloudflare's own address.
+    environment: [CLIENT_IP_HEADER=cf-connecting-ip]
     networks: [edge]
     read_only: true
     user: '10001:10001'

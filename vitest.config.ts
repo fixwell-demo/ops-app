@@ -12,7 +12,12 @@ export default defineConfig({
       SUPABASE_URL: 'http://127.0.0.1:54321',
       SUPABASE_PUBLISHABLE_KEY: 'test-publishable-value',
     },
-    include: ['src/**/*.test.ts', 'scripts/**/*.test.ts', 'supabase/functions/**/*.test.ts'],
+    include: [
+      'src/**/*.test.ts',
+      'scripts/**/*.test.ts',
+      'deploy/**/*.test.ts',
+      'supabase/functions/**/*.test.ts',
+    ],
     exclude: ['e2e/**', 'node_modules/**'],
   },
 });

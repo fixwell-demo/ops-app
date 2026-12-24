@@ -13,21 +13,28 @@ export class NotConfiguredError extends Error {
 }
 
 const urlSchema = z.url({ protocol: /^https?$/ });
-const reported = new Set<string>();
 
-/** Once per process: this is asked on every request. The value can end up in logs, so never it. */
-function reportMalformed(name: string): void {
+// On globalThis: the proxy and the pages are bundled apart, each with a copy of this module.
+const REPORTED = Symbol.for('fixwell.env.reported');
+const globals = globalThis as { [REPORTED]?: Set<string> };
+
+/** Once per process: this is asked on every request. Values can end up in logs, so none is. */
+function report(name: string, problem: 'malformed' | 'missing'): void {
+  const reported = (globals[REPORTED] ??= new Set());
   if (reported.has(name)) return;
   reported.add(name);
-  console.error(`Environment variable ${name} is malformed: running as not configured`);
+  console.error(`Environment variable ${name} is ${problem}: running as not configured`);
 }
 
 /** Null when a value is missing or unusable. The app then serves what needs no database. */
 export function supabaseConfig(): SupabaseConfig | null {
   const url = process.env.SUPABASE_URL;
   const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+  // Neither one set is a server that is not connected yet; one of the two is a mistake.
+  if (!url && publishableKey) report('SUPABASE_URL', 'missing');
+  if (url && !publishableKey) report('SUPABASE_PUBLISHABLE_KEY', 'missing');
   if (url && !urlSchema.safeParse(url).success) {
-    reportMalformed('SUPABASE_URL');
+    report('SUPABASE_URL', 'malformed');
     return null;
   }
   return url && publishableKey ? { url, publishableKey } : null;

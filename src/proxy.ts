@@ -3,6 +3,9 @@ import { supabaseConfig } from '@/lib/env';
 import { buildCsp } from '@/lib/security/csp';
 import { carryOver, updateSession } from '@/lib/supabase/proxy';
 
+// A first check only. Pages and actions must not rely on the proxy: each one verifies the
+// session and the role itself (src/app/access-rules.test.ts holds them to it).
+
 const PROTECTED_PATHS = ['/approvals', '/board', '/inquiries', '/jobs'];
 
 const isProtected = (pathname: string) =>
