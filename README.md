@@ -51,22 +51,42 @@ company cannot lose its last admin. The seed (`supabase/seed.sql`) creates two f
 companies with demo users and data. The demo accounts share a published password, so a
 trigger keeps their password, email and metadata as seeded whatever is sent to the Auth API.
 
+## Signing in
+
+The login page lists the demo accounts of two fictional companies, Fixwell Home Services
+and Harbourline Property Care: a manager, a dispatcher and two technicians each. One
+click signs in; the password is the same for all of them and is shown on the page.
+Each company's admin account exists in the data but cannot be signed in to.
+
+| Role | Inquiries | Jobs |
+|---|---|---|
+| Manager | read, create, change, delete | read, create, change, assign, delete |
+| Dispatcher | read, create, change | read, create, change, assign |
+| Technician | none | their own jobs: notes and the next status |
+
+The screens offer what the role allows, every server action checks the role again on the
+server, and row-level security enforces the same rules in the database. Sign-in is rate
+limited per visitor, and the session is verified on every request before a protected
+page is rendered.
+
 ## Running it locally
 
 Prerequisites: Node 22 and Docker.
 
 ```sh
 npm ci
-npm run db:start
+npm run stack:start   # local Supabase: database, auth, REST, realtime, storage
+npm run env:local     # writes the local URL and publishable key to .env.local
 npm run dev
 ```
 
-Then open http://localhost:3100.
+Then open http://localhost:3100. `npx supabase db reset` restores the seed data, and
+`npm run stack:stop` stops the stack.
 
 ## Tests
 
-With Docker running and the database started (`npm run db:start`), one command runs
-everything:
+With Docker running and the stack started (`npm run stack:start`, `npm run env:local`),
+one command runs everything:
 
 ```sh
 npm run check
@@ -74,13 +94,13 @@ npm run check
 
 It covers:
 
-- ESLint
-- TypeScript type check
-- Prettier formatting
-- Vitest unit tests
+- ESLint, the TypeScript type check and Prettier
+- Vitest unit tests: input schemas, the permission table, every server action's
+  forbidden-role and invalid-input branches, the rate limiter, the request proxy
 - A bundle check that no server-only secret reaches client JavaScript
-- pgTAP database tests
-- Playwright on desktop and on a 375 px phone viewport
+- pgTAP database tests: every row-level security policy for every role, from both companies
+- Playwright on desktop and on a 375 px phone viewport: sign-in per role, tenant
+  isolation, the inquiry-to-job workflow, session protection
 
 ## Configuration
 
