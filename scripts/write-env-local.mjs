@@ -1,11 +1,21 @@
-// Writes the public Supabase settings of the running local stack to .env.local.
+// Writes the local settings: the public Supabase values of the running stack to .env.local,
+// and the webhook secret to it and to the file the Edge runtime reads.
+// With --function-secrets only the latter file is written: the runtime reads it when the
+// stack starts, so it has to exist by then.
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { chmod, readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 
 const FILE = '.env.local';
+const FUNCTIONS_FILE = 'supabase/functions/.env';
+const COMPANY_SLUG = 'fixwell';
+// The local gateway appends its own address to x-forwarded-for, so every local caller would
+// share one allowance of refused requests. It passes this header through as sent, which lets
+// the tests be a caller each. Not copied to .env.local: the app keeps its default.
+const CLIENT_IP_HEADER = 'cf-connecting-ip';
 
 // Name printed by `supabase status -o env` -> name the app reads. Public values only.
 const NAMES = {
@@ -30,16 +40,77 @@ export function publicValues(status) {
   );
 }
 
+/** Quoted where a bare value would be read back differently, as with "#". */
+function envLine(name, value) {
+  if (!/[\s#"'`]/.test(value)) return `${name}=${value}`;
+  const quote = ['"', "'", '`'].find((mark) => !value.includes(mark)) ?? '"';
+  return `${name}=${quote}${value}${quote}`;
+}
+
 /**
+ * Lines that already say the right thing stay byte for byte, however they are written: only
+ * what is missing or has another value is added at the end.
+ *
  * @param {string} current content of the file, empty if there is none
  * @param {Record<string, string>} values
  */
 export function mergeEnvFile(current, values) {
+  const parsed = parseEnv(current);
+  const changed = Object.entries(values).filter(([name, value]) => parsed[name] !== value);
+  if (changed.length === 0) return current;
+  const names = new Set(changed.map(([name]) => name));
   const kept = current
+    .replace(/\n$/, '')
     .split('\n')
-    .filter((line) => line !== '' && !Object.hasOwn(values, line.split('=')[0].trim()));
-  const added = Object.entries(values).map(([name, value]) => `${name}=${value}`);
-  return [...kept, ...added].join('\n') + '\n';
+    .filter(
+      (line) =>
+        !names.has(
+          line
+            .split('=')[0]
+            .replace(/^\s*export\s+/, '')
+            .trim(),
+        ),
+    );
+  const added = changed.map(([name, value]) => envLine(name, value));
+  return [...(current ? kept : []), ...added].join('\n') + '\n';
+}
+
+/**
+ * The webhook settings. What is there is kept: a new secret would lock out a running stack.
+ *
+ * @param {string} functionsFile content of the function's env file
+ * @param {string} localFile content of .env.local
+ */
+export function inboundValues(
+  functionsFile,
+  localFile,
+  generate = () => randomBytes(32).toString('hex'),
+) {
+  const current = parseEnv(functionsFile);
+  return {
+    INBOUND_HMAC_SECRET:
+      current.INBOUND_HMAC_SECRET || parseEnv(localFile).INBOUND_HMAC_SECRET || generate(),
+    INBOUND_COMPANY_SLUG: current.INBOUND_COMPANY_SLUG || COMPANY_SLUG,
+    CLIENT_IP_HEADER: current.CLIENT_IP_HEADER || CLIENT_IP_HEADER,
+  };
+}
+
+/** @param {string} file */
+function readOptional(file) {
+  return readFile(file, 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  });
+}
+
+/**
+ * @param {string} file
+ * @param {Record<string, string>} values
+ */
+async function writeEnvFile(file, values) {
+  await writeFile(file, mergeEnvFile(await readOptional(file), values), { mode: 0o600 });
+  await chmod(file, 0o600);
+  console.log(`Wrote ${Object.keys(values).join(', ')} to ${file}`);
 }
 
 function readStatus() {
@@ -55,14 +126,12 @@ function readStatus() {
 }
 
 async function main() {
-  const values = publicValues(readStatus());
-  const current = await readFile(FILE, 'utf8').catch((error) => {
-    if (error.code === 'ENOENT') return '';
-    throw error;
-  });
-  await writeFile(FILE, mergeEnvFile(current, values), { mode: 0o600 });
-  await chmod(FILE, 0o600);
-  console.log(`Wrote ${Object.keys(values).join(', ')} to ${FILE}`);
+  const functionsOnly = process.argv.includes('--function-secrets');
+  const values = functionsOnly ? {} : publicValues(readStatus());
+  const inbound = inboundValues(await readOptional(FUNCTIONS_FILE), await readOptional(FILE));
+  await writeEnvFile(FUNCTIONS_FILE, inbound);
+  if (functionsOnly) return;
+  await writeEnvFile(FILE, { ...values, INBOUND_HMAC_SECRET: inbound.INBOUND_HMAC_SECRET });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

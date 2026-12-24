@@ -2,6 +2,8 @@ import { defineConfig } from '@playwright/test';
 import { SENTINEL_ENV } from './e2e/sentinels';
 
 const baseURL = 'http://localhost:3100';
+// Plain HTTP against the inbound webhook: no viewport, so it runs once.
+const apiTests = '**/webhook.spec.ts';
 
 export default defineConfig({
   testDir: './e2e',
@@ -11,9 +13,11 @@ export default defineConfig({
   reporter: [['list'], ['html', { open: 'never' }]],
   use: { baseURL, browserName: 'chromium', trace: 'retain-on-failure' },
   projects: [
-    { name: 'desktop', use: { viewport: { width: 1280, height: 800 } } },
+    { name: 'api', testMatch: apiTests },
+    { name: 'desktop', testIgnore: apiTests, use: { viewport: { width: 1280, height: 800 } } },
     {
       name: 'phone',
+      testIgnore: apiTests,
       use: { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true },
     },
   ],

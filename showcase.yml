@@ -22,8 +22,8 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: supabase/functions/inbound-inquiry/
+    tests: e2e/webhook.spec.ts
     runs:
   - skill: supabase-auth-storage
     title: Supabase Auth with roles, and Storage with signed links

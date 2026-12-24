@@ -1,0 +1,18 @@
+{
+  "id": "5b1f0c3e-2a4d-4c8e-9a1b-000000000004",
+  "type": "inquiry.created",
+  "version": 1,
+  "occurred_at": "2026-12-24T09:30:00Z",
+  "source": "website",
+  "data": {
+    "inquiry_id": 104,
+    "name": "Avery Pemberton",
+    "email": "avery.pemberton@example.com",
+    "phone": "555-0134",
+    "service": "plumbing",
+    "message": "The kitchen tap keeps dripping and the cupboard below it is damp. Could someone look at it this week?",
+    "preferred_date": "2027-01-05",
+    "postcode": "NB2 4QT",
+    "page_url": "https://site.example.com/book-a-service"
+  }
+}

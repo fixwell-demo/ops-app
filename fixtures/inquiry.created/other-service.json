@@ -1,0 +1,19 @@
+{
+  "id": "5b1f0c3e-2a4d-4c8e-9a1b-000000000002",
+  "type": "inquiry.created",
+  "version": 1,
+  "occurred_at": "2026-12-24T09:30:00Z",
+  "source": "website",
+  "data": {
+    "inquiry_id": 102,
+    "name": "Rowan Ashdown",
+    "email": "rowan.ashdown@example.com",
+    "phone": "555-0177",
+    "service": "other",
+    "message": "A fence panel came down in the wind. Do you repair fences?",
+    "preferred_date": null,
+    "postcode": "NB1 9LD",
+    "consent": true,
+    "page_url": "https://site.example.com/contact"
+  }
+}

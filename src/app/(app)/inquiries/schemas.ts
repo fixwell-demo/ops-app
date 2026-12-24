@@ -8,7 +8,10 @@ export const inquiryIdSchema = z.uuid();
 
 export const createInquirySchema = z.object({
   customerName: requiredText(200, 'the customer’s name'),
-  customerEmail: optionalText(320).pipe(z.email('Enter a valid email address.').nullable()),
+  // The rule of the browser's email field and of the inbound webhook.
+  customerEmail: optionalText(320).pipe(
+    z.email({ pattern: z.regexes.html5Email, error: 'Enter a valid email address.' }).nullable(),
+  ),
   customerPhone: optionalText(40),
   serviceType: z.enum(service_type, 'Choose a service.'),
   source: z.enum(inquiry_source, 'Choose a source.'),
