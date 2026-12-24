@@ -11,6 +11,8 @@ import { formatDateTime, toDateTimeInput } from '@/lib/format';
 import { SERVICE_TYPE_LABELS } from '@/lib/labels';
 import { createClient } from '@/lib/supabase/server';
 import { deleteJob } from '../actions';
+import { readJobDeposits } from './deposit/database';
+import { DepositPanel } from './deposit/panel';
 import { EditJobForm } from '../edit-job-form';
 import { Attachments } from './files/attachments';
 import { unfinishedIds } from './files/stored';
@@ -26,7 +28,8 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
 
   const supabase = await createClient();
   const showFiles = can(role, 'file:read');
-  const [job, team, files] = await Promise.all([
+  const showDeposits = can(role, 'deposit:read');
+  const [job, team, files, deposits, subcontractors] = await Promise.all([
     supabase.from('jobs').select('*').eq('id', id.data).eq('company_id', companyId).maybeSingle(),
     supabase
       .from('memberships')
@@ -44,10 +47,22 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           .order('created_at', { ascending: true })
           .order('id', { ascending: true })
       : null,
+    showDeposits ? readJobDeposits(supabase, companyId, id.data) : null,
+    showDeposits
+      ? supabase
+          .from('subcontractors')
+          .select('id, name, stripe_account_id')
+          .eq('company_id', companyId)
+          .order('name', { ascending: true })
+      : null,
   ]);
   if (job.error) throw new Error(`Reading a job failed: ${job.error.code}`);
   if (team.error) throw new Error(`Reading the team failed: ${team.error.code}`);
   if (files?.error) throw new Error(`Reading the files failed: ${files.error.code}`);
+  if (deposits?.error) throw new Error(`Reading the deposits failed: ${deposits.error.code}`);
+  if (subcontractors?.error) {
+    throw new Error(`Reading the subcontractors failed: ${subcontractors.error.code}`);
+  }
   // Another technician's job is not returned at all.
   if (!job.data) notFound();
   const row = job.data;
@@ -99,8 +114,20 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
             session={session}
           />
         )}
+        {deposits && (
+          <DepositPanel
+            job={row}
+            deposits={deposits.data ?? []}
+            subcontractors={subcontractors?.data ?? []}
+            canManage={can(role, 'deposit:manage')}
+          />
+        )}
         {can(role, 'job:delete') &&
-          (files?.data.length ? (
+          (deposits?.data?.length ? (
+            <p className="text-sm text-slate-700">
+              This job has a deposit and is kept as a record.
+            </p>
+          ) : files?.data.length ? (
             <p className="text-sm text-slate-700">
               Remove this job&apos;s files before deleting it.
             </p>

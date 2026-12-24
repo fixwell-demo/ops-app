@@ -1,0 +1,30 @@
+{
+  "id": null,
+  "object": "event",
+  "api_version": "2026-12-16.endive",
+  "created": null,
+  "type": "payout.failed",
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": {
+    "id": null,
+    "idempotency_key": null
+  },
+  "data": {
+    "object": {
+      "id": null,
+      "object": "payout",
+      "amount": null,
+      "currency": null,
+      "status": "failed",
+      "method": "standard",
+      "type": "bank_account",
+      "automatic": false,
+      "metadata": {},
+      "created": null,
+      "arrival_date": null,
+      "livemode": false,
+      "failure_code": "account_closed"
+    }
+  }
+}

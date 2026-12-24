@@ -95,6 +95,10 @@ export async function deleteJob(
     .eq('id', input.data.id)
     .eq('company_id', session.companyId)
     .select('id');
+  // A deposit is the record of money, so its job stays.
+  if (error?.code === '23503' && error.message === 'job has a deposit') {
+    return { ok: false, error: 'This job has a deposit and is kept as a record.' };
+  }
   // The database keeps a job while it has files: their objects would be left behind.
   if (error?.code === '23503' && error.message === 'job has files') {
     return { ok: false, error: "Remove this job's files first." };

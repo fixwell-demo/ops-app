@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Request } from '@playwright/test';
+import type { Locator, Request } from '@playwright/test';
 import { expect, type Page } from './fixtures';
 
 export type Account =
@@ -93,6 +93,20 @@ export async function expectScreen(page: Page, heading: string): Promise<void> {
     expect(content!.y + content!.height).toBeLessThanOrEqual(bar!.y);
     await page.evaluate(() => window.scrollTo(0, 0));
   }
+}
+
+/** Nothing lies over the control and none of it is off to a side. */
+export async function expectReachable(control: Locator) {
+  await control.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+  const reached = await control.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return {
+      onTop: element === hit || element.contains(hit),
+      inside: box.left >= 0 && box.right <= document.documentElement.clientWidth,
+    };
+  });
+  expect(reached).toEqual({ onTop: true, inside: true });
 }
 
 /** Signs in with the button of the demo panel and waits for the role's first page. */

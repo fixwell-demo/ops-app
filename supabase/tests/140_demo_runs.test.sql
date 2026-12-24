@@ -2,7 +2,7 @@
 -- and masked names. Anyone reads it through demo_runs_for, nobody writes it through the API,
 -- and a failure to write it never fails the work it describes.
 begin;
-select plan(220);
+select plan(230);
 
 -- Only the two companies of the fixture, so that "the other company" is known, and an empty
 -- log. All of it is rolled back.
@@ -390,6 +390,52 @@ select results_eq('select * from pg_temp.log()',
 delete from public.demo_runs;
 
 -- ---------------------------------------------------------------------------------------------
+-- Stripe events: stripe-connect-payouts (every event and status is in 160_deposits)
+-- ---------------------------------------------------------------------------------------------
+
+insert into public.subcontractors (id, company_id, name, service_type, stripe_account_id)
+values ('ffffffff-6666-4000-8000-000000000001', tests.company('a'), 'Alder Pipework',
+  'plumbing', 'acct_fixtureA');
+
+-- An event about the Checkout Session of the deposit on a job, stamped as the server does it.
+create function pg_temp.stripe(event_id text, type text, job text) returns text
+language sql as $$
+  select format('select public.apply_stripe_event(%L, %L, null, false, %L)', event_id, type,
+    jsonb_build_object('id', 'cs_test_' || replace(job, '_', ''), 'payment_status', 'paid',
+      'amount_total', 15000, 'currency', 'eur', 'client_reference_id', d.id,
+      'metadata', jsonb_build_object('deposit_id', d.id)))
+  from public.deposits d where d.job_id = tests.job(job)
+$$;
+
+create function pg_temp.request(job text) returns text language sql as $$
+  select format('select public.request_deposit(%L, %L, 15000)',
+    tests.job(job), 'ffffffff-6666-4000-8000-000000000001')
+$$;
+
+select is(pg_temp.as_user('a_manager', pg_temp.request('a_tech1')), 'ok',
+  'a manager requests a deposit');
+select is_empty('select * from pg_temp.log()', 'which is not a run');
+select is(pg_temp.as_server(
+    pg_temp.stripe('evt_fixture_1', 'checkout.session.completed', 'a_tech1')), '1',
+  'Stripe reports the payment');
+select results_eq('select * from pg_temp.log()',
+  $$ values ('stripe-connect-payouts', 'checkout.session.completed, 150.00 EUR',
+    'deposit marked paid; payout held', 'ok') $$,
+  'that is one run with the type and the amount, and no id or name');
+delete from public.demo_runs;
+
+select is(pg_temp.as_server(
+    pg_temp.stripe('evt_fixture_1', 'checkout.session.completed', 'a_tech1')), '1',
+  'the same event again');
+select is(pg_temp.as_server(
+    pg_temp.stripe('evt_fixture_2', 'payout.created', 'a_tech1')), '1',
+  'and an event of a type that is not handled');
+select is_empty('select * from pg_temp.log()', 'neither is a run');
+
+select is(pg_temp.as_user('a_manager', pg_temp.request('a_tech2')), 'ok',
+  'a second deposit waits for its payment');
+
+-- ---------------------------------------------------------------------------------------------
 -- One statement, one run, however many rows it touches
 -- ---------------------------------------------------------------------------------------------
 
@@ -737,6 +783,12 @@ select is(
 select pg_temp.forget_checks();
 select is(pg_temp.check_as('a_manager'), pg_temp.truth('a'),
   'the isolation check still answers');
+select is(pg_temp.as_server(
+    pg_temp.stripe('evt_fixture_3', 'checkout.session.completed', 'a_tech2')), '1',
+  'a Stripe event is still answered');
+select is(
+  (select status::text from public.deposits
+   where stripe_checkout_session_id = 'cs_test_atech2'), 'paid', 'and applied');
 select is_empty('select * from pg_temp.log()', 'none of which was logged');
 
 reset client_min_messages;
@@ -874,6 +926,9 @@ create function pg_temp.collect() returns void language sql as $$
   select display_name from public.memberships
   union all
   select email from auth.users
+  union all
+  select v from public.subcontractors s,
+    lateral unnest(array[s.name, s.email, s.stripe_account_id]) v
 $$;
 
 -- The seeded users act through their claims; company 1 is Fixwell, 2 Harbourline.
@@ -915,6 +970,34 @@ set local role authenticated;
 select public.run_isolation_check();
 select public.decide_reply_draft('22222222-3333-4000-8000-000000000001', 'approved');
 reset role;
+-- A deposit on a finished job of Fixwell, paid, released and paid out.
+set local role service_role;
+select public.set_subcontractor_account('11111111-6666-4000-8000-000000000001',
+  'acct_fixtureSweep');
+reset role;
+select pg_temp.claim(1, 2);
+set local role authenticated;
+create temp table sweep_deposit as
+select public.request_deposit('11111111-2222-4000-8000-000000000003',
+  '11111111-6666-4000-8000-000000000001', 15000) as id;
+grant select on sweep_deposit to service_role;
+reset role;
+set local role service_role;
+select public.apply_stripe_event('evt_fixture_sweep1', 'checkout.session.completed', null, false,
+  jsonb_build_object('id', 'cs_test_fixtureSweep', 'payment_status', 'paid',
+    'amount_total', 15000, 'currency', 'eur', 'client_reference_id', id,
+    'metadata', jsonb_build_object('deposit_id', id)))
+from sweep_deposit;
+reset role;
+set local role authenticated;
+select public.release_deposit((select id from sweep_deposit));
+reset role;
+set local role service_role;
+select public.apply_stripe_event('evt_fixture_sweep2', 'payout.paid', 'acct_fixtureSweep', false,
+  jsonb_build_object('id', 'po_fixtureSweep', 'amount', 13500, 'currency', 'eur',
+    'metadata', jsonb_build_object('deposit_id', id, 'payout_epoch', '1')))
+from sweep_deposit;
+reset role;
 select set_config('request.jwt.claims', '{"role":"service_role"}', true);
 set local role service_role;
 create temp table sweep_event as select gen_random_uuid() as id;
@@ -943,11 +1026,11 @@ select is(pg_temp.as_user('a_tech1',
 
 select pg_temp.collect();
 
-select is((select count(*)::int from public.demo_runs), 17, 'every action of the sweep was logged');
+select is((select count(*)::int from public.demo_runs), 19, 'every action of the sweep was logged');
 select is(
   (select array_agg(distinct skill order by skill) from public.demo_runs),
-  array['human-approval-queue', 'nextjs-supabase-app', 'supabase-auth-storage',
-    'supabase-edge-functions', 'supabase-realtime', 'supabase-rls'],
+  array['human-approval-queue', 'nextjs-supabase-app', 'stripe-connect-payouts',
+    'supabase-auth-storage', 'supabase-edge-functions', 'supabase-realtime', 'supabase-rls'],
   'the sweep reached every logged feature');
 select cmp_ok(
   (select count(distinct value)::int from private_value where value <> ''), '>', 200,

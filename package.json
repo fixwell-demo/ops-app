@@ -21,6 +21,10 @@
     "stack:stop": "supabase stop",
     "env:local": "node scripts/write-env-local.mjs",
     "send:inquiry": "node scripts/send-inquiry.mjs",
+    "send:stripe-event": "node scripts/send-stripe-event.mjs",
+    "stripe:mock:start": "docker run --detach --rm --name fixwell-ops-app-stripe-mock --publish 127.0.0.1:12111:12111 stripe/stripe-mock:v0.208.0",
+    "stripe:mock:stop": "docker stop fixwell-ops-app-stripe-mock",
+    "stripe:setup": "node --env-file-if-exists=.env.local scripts/stripe-setup.mjs",
     "seed:files": "node scripts/seed-job-files.mjs",
     "verify:deployment": "node scripts/verify-deployment.mjs",
     "gen:types": "supabase gen types typescript --local > src/lib/database.types.ts",
@@ -36,6 +40,7 @@
     "next": "^16.5.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "stripe": "^23.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

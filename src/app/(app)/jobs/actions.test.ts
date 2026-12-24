@@ -93,6 +93,16 @@ describe('deleteJob of a job with files', () => {
     expect(redirect).not.toHaveBeenCalled();
   });
 
+  it('keeps a job with a deposit as a record', async () => {
+    supabase.respond('jobs.delete', { error: { code: '23503', message: 'job has a deposit' } });
+
+    expect(await remove()).toEqual({
+      ok: false,
+      error: 'This job has a deposit and is kept as a record.',
+    });
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
   it('does not take another foreign key for that', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     supabase.respond('jobs.delete', {

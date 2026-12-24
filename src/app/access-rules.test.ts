@@ -42,6 +42,8 @@ const PUBLIC: Record<string, string> = {
   'app/page.tsx': 'the landing page: it reads nothing',
   'app/login/page.tsx': 'where a visitor signs in',
   'app/login/actions.ts': 'signing in; limited per visitor',
+  'app/pay/thanks/page.tsx': 'where the payment page sends a customer back: reads nothing',
+  'app/pay/cancelled/page.tsx': 'where the payment page sends a customer back: reads nothing',
   'app/api/health/route.ts': 'liveness for the server',
   'app/demo/runs/route.ts': 'the masked run log the hub shows; rate limited',
   'app/demo/rls/page.tsx': 'the isolation check is offered to anyone, without signing in',
@@ -117,6 +119,19 @@ describe('Server Actions', () => {
       inline,
       'No inline Server Actions: their closed-over values are encrypted with a key that ' +
         'anyone can read from the public image.',
+    ).toEqual([]);
+  });
+});
+
+describe('the Stripe code', () => {
+  it('is never imported by a client component', () => {
+    const inBrowser = sourceFiles().filter(({ content }) => /^'use client'/.test(content));
+
+    expect(inBrowser.length).toBeGreaterThan(3);
+    expect(
+      inBrowser
+        .filter(({ content }) => /from '(@\/lib\/stripe\/|stripe')/.test(content))
+        .map(({ path }) => path),
     ).toEqual([]);
   });
 });

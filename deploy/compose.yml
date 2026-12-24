@@ -9,7 +9,15 @@ services:
     # Not a secret, so not left to .env. The server takes traffic from Cloudflare only, which
     # sets this header; X-Forwarded-For would end in Cloudflare's own address.
     # The secret key in .env is for `reset` alone: the web app gets it empty.
-    environment: [CLIENT_IP_HEADER=cf-connecting-ip, SUPABASE_SECRET_KEY=]
+    # The Stripe API settings are for stripe-mock: a stray line in .env must not send the key
+    # to another host.
+    environment:
+      - CLIENT_IP_HEADER=cf-connecting-ip
+      - SUPABASE_SECRET_KEY=
+      - APP_URL=https://app.fixwelldemo.com
+      - STRIPE_API_HOST=
+      - STRIPE_API_PORT=
+      - STRIPE_API_PROTOCOL=
     networks: [edge]
     read_only: true
     user: '10001:10001'
@@ -46,6 +54,9 @@ services:
     command: ['node', 'scripts/reset-demo.mjs']
     restart: 'no'
     env_file: .env
+    # The reset asks nothing of Stripe.
+    environment:
+      - STRIPE_SECRET_KEY=
     # Out to the database only: nothing reaches this container, so it is not on `edge`.
     networks: [internal]
     read_only: true

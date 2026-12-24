@@ -135,6 +135,48 @@ Photos and PDFs attached to a job, kept in the private Storage bucket `job-files
 - Limits: 5 MB per file, 10 files per job, 60 per company until the nightly reset.
 - Migration: `supabase/migrations/20261224125045_job_files.sql`. Tests: `supabase/tests/120_job_files.test.sql`, `e2e/job-files.spec.ts` and `e2e/job-files-api.spec.ts`.
 
+## Deposits and payouts
+
+A manager asks a customer for a deposit on a job (`/jobs/<id>`). A card payment holds it for a subcontractor; once the job is done the manager releases the payout, less a 10 % fee.
+
+It runs against Stripe's mock server (`stripe-mock`) and locally signed events: no Stripe account is connected and no money moves. Connecting a test account needs its test key on the server, a webhook endpoint for account and for connected-account events with their two signing secrets, and `npm run stripe:setup`: see [docs/deploy.md](docs/deploy.md#payments-stripe).
+
+- No Stripe id comes from an API caller. The server creates every Checkout Session and payout from the stored deposit and stamps the deposit's id into it.
+- Events are verified, then matched on that stamp plus account, amount and currency, and are idempotent on the event id. Only they mark a deposit paid or paid out.
+- A release is reserved in the database before the payout is created. Before paying, the server asks Stripe whether the charge was refunded, whether this attempt's payout exists already and whether the balance covers it.
+- **Cancel** ends the Checkout Session at Stripe, and Stripe's event closes the deposit. When Stripe does not answer, nothing changes. A session lives 24 hours; from 23 hours after the request Stripe is no longer asked, and the database closes the request from 24 hours and 5 minutes.
+- A payment that arrives after its request was closed is recorded as `paid_late`: it is never paid out, the job can take a new request, and an operator refunds it.
+- Outbound events have no scheduled drain yet: a failed delivery is retried on the next Stripe event, up to five tries.
+
+### Paying in test mode
+
+Once a Stripe test account is connected, pay with `4000 0000 0000 0077` (or `4000 0037 2000 0278`, the international one): Stripe's [testing page](https://docs.stripe.com/testing#available-balance) says these add the funds to the available balance at once. With other test cards the funds stay pending for a while, and **Release payout** answers that they are not available on the subcontractor's balance yet.
+
+### Refunds
+
+There is no refund button: an operator refunds in Stripe. For a destination charge the refund has to [reverse the transfer](https://docs.stripe.com/connect/destination-charges#issue-refunds) and refund the application fee, the API's `reverse_transfer=true` and `refund_application_fee=true`; without them the subcontractor keeps the money and the platform keeps its fee.
+
+- A full refund blocks every later payout of the deposit and frees its job for a new request.
+- After a release, a payout already sent is for the operator to recover.
+- Partial refunds (ignored) and disputes are out of scope, as is real money.
+
+### Limits and what a demo login can use up
+
+Everyone shares the demo logins, so one visitor's actions are felt by the next, until the nightly reset clears the deposits.
+
+- 5.00 to 500.00 EUR, one deposit in progress per job, 20 requests per company a day. A job with a deposit cannot be deleted.
+- Stripe [keeps the answer to an idempotency key](https://docs.stripe.com/api/idempotent_requests), a refusal included, for 24 hours at least. A payout attempt that Stripe refused is answered the same way for about that long.
+- A Checkout Session opened shortly before the reset outlives its deposit. A payment on it is then ignored.
+
+- Migration: `supabase/migrations/20261224201601_stripe_deposits.sql`. Function: `supabase/functions/stripe-webhook/`. Tests: `supabase/tests/160_deposits.test.sql`, `e2e/deposit.spec.ts` and `e2e/deposit-api.spec.ts`.
+
+To try it locally, run `npm run dev`, request a deposit as a manager, then send its events (`payout.paid` after releasing):
+
+```sh
+npx supabase db query "select id from deposits order by created_at desc limit 1"
+npm run send:stripe-event -- --type checkout.session.completed --deposit <id>
+```
+
 ## Run log
 
 `GET /demo/runs?skill=<slug>` returns the last 50 runs of a feature in the shape of
@@ -202,7 +244,9 @@ Prerequisites: Node 22 and Docker.
 ```sh
 npm ci
 npm run stack:start   # local Supabase: database, auth, REST, realtime, storage
-npm run env:local     # writes SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to .env.local
+npm run env:local     # writes the local settings to .env.local, those for stripe-mock included
+npm run stripe:mock:start  # Stripe's mock server, in Docker; stripe:mock:stop ends it
+npm run stripe:setup  # test payout accounts for the subcontractors; again after a database reset
 npm run seed:files    # uploads two sample job files per company
 npm run dev
 ```
@@ -213,8 +257,8 @@ Then open http://localhost:3100. `npx supabase db reset` rebuilds the database a
 
 ## Tests
 
-With Docker running and the stack started (`npm run stack:start`, `npm run env:local`),
-one command runs everything:
+With Docker running, the stack started (`npm run stack:start`, `npm run env:local`) and the
+Stripe mock set up (`npm run stripe:mock:start`, `npm run stripe:setup`), one command runs everything:
 
 ```sh
 npm run check
@@ -231,8 +275,10 @@ It covers:
 - Playwright on desktop and on a 375 px phone viewport: sign-in per role, tenant
   isolation, the inquiry-to-job workflow, session protection, the live job board across two
   sessions and two companies, the approval queue from webhook to decision, job files with
-  their type, size and delete rules; and once over plain HTTP, the inbound webhook with bad
-  signatures, replays and concurrent deliveries, and the Storage API with each user's token
+  their type, size and delete rules, a deposit from request to payout; and once over plain
+  HTTP, the inbound webhook with bad signatures, replays and concurrent deliveries, the Stripe
+  webhook with forged, replayed, mismatching and out-of-order events, and the Storage and
+  database APIs with each user's token
 
 ## Configuration
 

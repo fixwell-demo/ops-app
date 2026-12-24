@@ -7,6 +7,7 @@
  */
 import { inquiryCreatedSchema, toInquiryRow, type InquiryRow } from '../_shared/inquiry-event.ts';
 import { maskEmail, maskName } from '../_shared/mask.ts';
+import { readBody } from '../_shared/read-body.ts';
 import { callerAddress, type RefusedLimiter } from '../_shared/refused-limiter.ts';
 import { verifySignature } from '../_shared/signature.ts';
 
@@ -72,32 +73,6 @@ const fail = (status: number, error: string, outcome = error): Result => ({
 const invalid = () => fail(422, 'invalid_payload');
 const unavailable = (outcome: string) => fail(503, 'unavailable', outcome);
 
-/** The body, or null if it is larger than allowed. Never holds much more than the cap. */
-async function readBody(request: Request): Promise<Uint8Array | null> {
-  if (Number(request.headers.get('content-length')) > MAX_BODY_BYTES) return null;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  // Content-Length may be absent or untrue, so the bytes are counted as they arrive.
-  const reader = request.body?.getReader();
-  while (reader) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > MAX_BODY_BYTES) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  const body = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return body;
-}
-
 function parseJson(body: Uint8Array): unknown {
   try {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
@@ -136,7 +111,7 @@ async function receive(request: Request, deps: HandlerDeps, started: number): Pr
     return blocked ? fail(429, 'too_many_requests') : result;
   };
 
-  const body = await readBody(request);
+  const body = await readBody(request, MAX_BODY_BYTES);
   if (body === null) return refuse(fail(413, 'payload_too_large'));
 
   if (!config.ok) return { ...unavailable('not_configured'), missing: config.missing };

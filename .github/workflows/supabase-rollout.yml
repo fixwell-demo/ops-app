@@ -35,6 +35,10 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
           INBOUND_HMAC_SECRET: ${{ secrets.INBOUND_HMAC_SECRET }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          STRIPE_CONNECT_WEBHOOK_SECRET: ${{ secrets.STRIPE_CONNECT_WEBHOOK_SECRET }}
+          AUTOMATION_WEBHOOK_URL: ${{ secrets.AUTOMATION_WEBHOOK_URL }}
+          OUTBOUND_HMAC_SECRET: ${{ secrets.OUTBOUND_HMAC_SECRET }}
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
         run: |
@@ -57,6 +61,16 @@ jobs:
           # It is written to an env file below, and a short one would be a weak one.
           [[ "$INBOUND_HMAC_SECRET" =~ ^[A-Za-z0-9_-]{32,}$ ]] ||
             fail 'The secret INBOUND_HMAC_SECRET must be at least 32 letters, digits, - or _'
+          # Optional, for payments and for the delivery of events: checked only when set.
+          for name in STRIPE_WEBHOOK_SECRET STRIPE_CONNECT_WEBHOOK_SECRET; do
+            [ -z "${!name}" ] || [[ "${!name}" =~ ^whsec_[A-Za-z0-9]+$ ]] ||
+              fail "The secret $name is not a signing secret of a Stripe webhook endpoint"
+          done
+          [ -z "$OUTBOUND_HMAC_SECRET" ] || [[ "$OUTBOUND_HMAC_SECRET" =~ ^[A-Za-z0-9_-]{32,}$ ]] ||
+            fail 'The secret OUTBOUND_HMAC_SECRET must be at least 32 letters, digits, - or _'
+          url='^https://[A-Za-z0-9._~:/?&=%-]+$'
+          [ -z "$AUTOMATION_WEBHOOK_URL" ] || [[ "$AUTOMATION_WEBHOOK_URL" =~ $url ]] ||
+            fail 'The secret AUTOMATION_WEBHOOK_URL must be a plain https address'
           # The publishable key is public. A secret key here would end up in logs.
           [[ "$SUPABASE_PUBLISHABLE_KEY" == sb_publishable_* ]] ||
             fail 'The variable SUPABASE_PUBLISHABLE_KEY must be the key that starts sb_publishable_'
@@ -124,12 +138,16 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: npx supabase db query --remote --read-only --file deploy/hosted/database-check.sql
 
-      - name: Set the secrets of the function
+      - name: Set the secrets of the functions
         if: ${{ !inputs.dry_run }}
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
           INBOUND_HMAC_SECRET: ${{ secrets.INBOUND_HMAC_SECRET }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          STRIPE_CONNECT_WEBHOOK_SECRET: ${{ secrets.STRIPE_CONNECT_WEBHOOK_SECRET }}
+          AUTOMATION_WEBHOOK_URL: ${{ secrets.AUTOMATION_WEBHOOK_URL }}
+          OUTBOUND_HMAC_SECRET: ${{ secrets.OUTBOUND_HMAC_SECRET }}
         # Through a file only this user can read, so that the value is in no command line.
         run: |
           umask 077
@@ -139,10 +157,15 @@ jobs:
             echo "INBOUND_HMAC_SECRET=$INBOUND_HMAC_SECRET"
             echo 'INBOUND_COMPANY_SLUG=fixwell'
             echo 'CLIENT_IP_HEADER=cf-connecting-ip'
+            # Without STRIPE_WEBHOOK_SECRET the Stripe webhook answers 503: not connected.
+            for name in STRIPE_WEBHOOK_SECRET STRIPE_CONNECT_WEBHOOK_SECRET \
+              AUTOMATION_WEBHOOK_URL OUTBOUND_HMAC_SECRET; do
+              [ -z "${!name}" ] || echo "$name=${!name}"
+            done
           } > "$file"
           npx supabase secrets set --env-file "$file" --remote="$SUPABASE_PROJECT_REF" --yes > /dev/null
 
-      - name: Deploy the function
+      - name: Deploy the functions
         if: ${{ !inputs.dry_run }}
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}

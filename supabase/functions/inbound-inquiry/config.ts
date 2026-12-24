@@ -1,3 +1,5 @@
+import { secretKey } from '../_shared/secret-key.ts';
+
 export type Config =
   | {
       ok: true;
@@ -8,16 +10,6 @@ export type Config =
       clientIpHeader: string | undefined;
     }
   | { ok: false; missing: string };
-
-/** `SUPABASE_SECRET_KEYS` is a JSON object of named keys; the project's is "default". */
-function secretKey(keys: string | undefined): string | undefined {
-  try {
-    const value: unknown = (JSON.parse(keys ?? '') as { default?: unknown } | null)?.default;
-    return typeof value === 'string' && value !== '' ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 export function readConfig(get: (name: string) => string | undefined): Config {
   const secret = get('INBOUND_HMAC_SECRET');

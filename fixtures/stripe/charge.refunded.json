@@ -1,0 +1,30 @@
+{
+  "id": null,
+  "object": "event",
+  "api_version": "2026-12-16.endive",
+  "created": null,
+  "type": "charge.refunded",
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": {
+    "id": null,
+    "idempotency_key": null
+  },
+  "data": {
+    "object": {
+      "id": null,
+      "object": "charge",
+      "status": "succeeded",
+      "paid": true,
+      "captured": true,
+      "refunded": true,
+      "amount": null,
+      "amount_captured": null,
+      "amount_refunded": null,
+      "currency": null,
+      "metadata": {},
+      "payment_intent": null,
+      "livemode": false
+    }
+  }
+}

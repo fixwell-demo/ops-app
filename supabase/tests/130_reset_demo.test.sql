@@ -38,8 +38,9 @@ declare
 begin
   foreach t in array array['public.companies', 'public.memberships', 'public.inquiries',
     'public.jobs', 'public.reply_drafts', 'public.outbox', 'public.inbound_events',
-    'public.job_files', 'private.isolation_checks', 'auth.users', 'auth.identities',
-    'auth.sessions']
+    'public.job_files', 'public.subcontractors', 'public.deposits', 'public.stripe_events',
+    'public.outbound_events', 'private.isolation_checks', 'private.connected_accounts',
+    'auth.users', 'auth.identities', 'auth.sessions']
   loop
     return query execute format(
       'select %L::text, count(*),
@@ -58,13 +59,23 @@ select is_empty(
      from pg_class c
      join pg_namespace n on n.oid = c.relnamespace
      where n.nspname in ('public', 'private') and c.relkind in ('r', 'p')
-       -- The companies themselves, and the run log, which a reset keeps.
-       and c.oid not in ('public.companies'::regclass, 'public.demo_runs'::regclass)
+       -- The companies themselves; the run log, which a reset keeps; the record of the Stripe
+       -- events, which names no company and which the reset empties itself; and the connected
+       -- accounts of the subcontractors, which a reset keeps for the seed to use.
+       and c.oid not in ('public.companies'::regclass, 'public.demo_runs'::regclass,
+         'public.stripe_events'::regclass, 'private.connected_accounts'::regclass)
        and not exists (
          select 1 from pg_constraint k
          where k.conrelid = c.oid and k.contype = 'f' and k.confdeltype = 'c'
            and k.confrelid = 'public.companies'::regclass) $$,
-  'every table of the project, bar the run log, goes with its company');
+  'every table of the project, bar the run log, the Stripe events and the connected accounts, '
+    || 'goes with its company');
+
+-- One subcontractor has a connected account, stored before the baseline as the setup script
+-- would have: the seed puts it back after every reset.
+delete from private.connected_accounts;
+insert into private.connected_accounts (subcontractor_id, stripe_account_id)
+values ('11111111-6666-4000-8000-000000000001', 'acct_fixtureSeeded');
 
 -- The baseline: the seed on an emptied database.
 delete from public.companies;
@@ -75,10 +86,13 @@ create temp table seeded as select * from pg_temp.state();
 
 select results_eq(
   $$ select relation, total from seeded where relation like 'public.%' order by relation $$,
-  $$ values ('public.companies', 2::bigint), ('public.inbound_events', 0),
-       ('public.inquiries', 16), ('public.job_files', 0), ('public.jobs', 16),
-       ('public.memberships', 10), ('public.outbox', 2), ('public.reply_drafts', 12) $$,
-  'the seed is two companies with their people, inquiries, jobs, drafts and outbox');
+  $$ values ('public.companies', 2::bigint), ('public.deposits', 0),
+       ('public.inbound_events', 0), ('public.inquiries', 16), ('public.job_files', 0),
+       ('public.jobs', 16), ('public.memberships', 10), ('public.outbound_events', 0),
+       ('public.outbox', 2), ('public.reply_drafts', 12), ('public.stripe_events', 0),
+       ('public.subcontractors', 4) $$,
+  'the seed is two companies with their people, inquiries, jobs, drafts, outbox and '
+    || 'subcontractors, and no deposit');
 
 select throws_ok('select private.seed_demo()', '23505', null,
   'seeding a database that holds the demo data fails');
@@ -161,6 +175,22 @@ values (pg_temp.row_id(1, 5, 9), pg_temp.row_id(1, 0, 0), pg_temp.row_id(1, 2, 1
 select public.run_isolation_check();
 reset role;
 
+-- A deposit, from a connected account to a paid job.
+select pg_temp.claim(1, 2);
+set local role authenticated;
+select public.request_deposit(pg_temp.row_id(1, 2, 3), pg_temp.row_id(1, 6, 1), 15000);
+reset role;
+create temp table visitor_session as
+select jsonb_build_object('id', 'cs_test_fixtureSeeded', 'payment_status', 'paid',
+  'amount_total', 15000, 'currency', 'eur', 'client_reference_id', id,
+  'metadata', jsonb_build_object('deposit_id', id)) as object
+from public.deposits;
+grant select on visitor_session to service_role;
+set local role service_role;
+select public.apply_stripe_event('evt_fixture_seeded', 'checkout.session.completed', null, false,
+  (select object from visitor_session));
+reset role;
+
 -- A technician moves a job on.
 select pg_temp.claim(1, 4);
 set local role authenticated;
@@ -189,7 +219,10 @@ reset role;
 select set_config('request.jwt.claims', '', true);
 
 -- What only the owner can do to the data: a demo user deleted, accounts that sign-up would have
--- made, a real account, another company, and what signing in leaves behind.
+-- made, a real account, another company, a renamed subcontractor, and what signing in leaves
+-- behind.
+update public.subcontractors set name = 'Renamed Plumbing'
+where id = '11111111-6666-4000-8000-000000000001';
 delete from auth.users where id = pg_temp.seeded_user(2, 5);
 insert into auth.users (instance_id, id, aud, role, email)
 values
@@ -217,7 +250,9 @@ select set_eq(
      where s.digest <> b.digest $$,
   array['public.companies', 'public.memberships', 'public.inquiries', 'public.jobs',
     'public.reply_drafts', 'public.outbox', 'public.inbound_events', 'public.job_files',
-    'private.isolation_checks', 'auth.users', 'auth.identities', 'auth.sessions'],
+    'public.subcontractors', 'public.deposits', 'public.stripe_events',
+    'public.outbound_events', 'private.isolation_checks', 'auth.users', 'auth.identities',
+    'auth.sessions'],
   'the visitors changed every table that is compared');
 
 -- Stored files do not stand in the way: emptying the bucket is not the database's to do, and an

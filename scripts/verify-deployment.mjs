@@ -207,8 +207,8 @@ export function createReport(print, secrets = []) {
 }
 
 /**
- * The part of JSON Schema that contracts/runs.schema.json uses. Returns where a value does not
- * fit, never the value itself.
+ * The part of JSON Schema that contracts/runs.schema.json and contracts/deposit.paid.json use.
+ * Returns where a value does not fit, never the value itself. `format` is not checked.
  *
  * @returns {string[]}
  */
@@ -218,12 +218,18 @@ export function schemaErrors(schema, value, at = '$') {
     array: Array.isArray,
     string: (v) => typeof v === 'string',
     integer: Number.isInteger,
+    null: (v) => v === null,
   };
-  if (schema.type && !types[schema.type]?.(value)) return [`${at} type`];
+  if (schema.type && ![schema.type].flat().some((type) => types[type]?.(value))) {
+    return [`${at} type`];
+  }
+  const isText = typeof value === 'string';
   const broken = [
+    ['const', 'const' in schema && value !== schema.const],
     ['enum', schema.enum && !schema.enum.includes(value)],
-    ['maxLength', schema.maxLength !== undefined && value.length > schema.maxLength],
-    ['pattern', schema.pattern && !new RegExp(schema.pattern).test(value)],
+    ['minLength', isText && schema.minLength !== undefined && value.length < schema.minLength],
+    ['maxLength', isText && schema.maxLength !== undefined && value.length > schema.maxLength],
+    ['pattern', isText && schema.pattern && !new RegExp(schema.pattern).test(value)],
     ['minimum', schema.minimum !== undefined && value < schema.minimum],
     ['maximum', schema.maximum !== undefined && value > schema.maximum],
     ['maxItems', schema.maxItems !== undefined && value.length > schema.maxItems],
@@ -231,13 +237,19 @@ export function schemaErrors(schema, value, at = '$') {
   const missing = (schema.required ?? [])
     .filter((name) => !(name in value))
     .map((name) => `${at}.${name} missing`);
+  const extra =
+    schema.additionalProperties === false
+      ? Object.keys(value)
+          .filter((name) => !Object.hasOwn(schema.properties ?? {}, name))
+          .map((name) => `${at}.${name} not allowed`)
+      : [];
   const properties = Object.entries(schema.properties ?? {}).flatMap(([name, child]) =>
     name in value ? schemaErrors(child, value[name], `${at}.${name}`) : [],
   );
   const items = schema.items
     ? value.flatMap((item, i) => schemaErrors(schema.items, item, `${at}[${i}]`))
     : [];
-  return [...broken, ...missing, ...properties, ...items];
+  return [...broken, ...missing, ...extra, ...properties, ...items];
 }
 
 const isLocal = (url) => ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname);
@@ -760,6 +772,24 @@ async function webhookChecks({ check }, context, secret) {
   );
 }
 
+/** That it is there and refuses what Stripe did not sign. */
+async function stripeWebhookChecks({ check }, context) {
+  const status = async (init) =>
+    (await timedFetch(`${context.url}/functions/v1/stripe-webhook`, init)).status;
+
+  await check('stripe webhook: GET answers 405', async () => {
+    ensureStatus('GET', await status({ method: 'GET' }), 405);
+    return '405';
+  });
+  await check('stripe webhook: an unsigned POST answers 400', async () => {
+    const answered = await status({ method: 'POST', body: '{}' });
+    // Without its secret the function cannot verify anything, and says so to every POST.
+    if (answered === 503) throw new Skipped('503: payments are not connected (no webhook secret)');
+    ensureStatus('unsigned POST', answered, 400);
+    return '400';
+  });
+}
+
 async function runLogChecks({ check }, context) {
   await check('run log: the isolation check left a run', async () => {
     const rows = await rowsOf(
@@ -858,6 +888,7 @@ export async function run(env, print = (line) => console.log(line)) {
     await realtimeChecks(report, context);
     await storageChecks(report, context);
     await webhookChecks(report, context, env.INBOUND_HMAC_SECRET);
+    await stripeWebhookChecks(report, context);
     await runLogChecks(report, context);
     if (env.APP_URL) await appChecks(report, env.APP_URL);
     else await report.check('app', () => Promise.reject(new Skipped('APP_URL is not set')));

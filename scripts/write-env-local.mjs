@@ -1,6 +1,6 @@
-// Writes the local settings: the public Supabase values of the running stack to .env.local,
-// and the webhook secret to it and to the file the Edge runtime reads.
-// With --function-secrets only the latter file is written: the runtime reads it when the
+// Writes the local settings: the public Supabase values of the running stack and the settings
+// for stripe-mock to .env.local, and the webhook secrets to it and to the file the Edge runtime
+// reads. With --function-secrets only the latter file is written: the runtime reads it when the
 // stack starts, so it has to exist by then.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -95,6 +95,40 @@ export function inboundValues(
   };
 }
 
+/**
+ * Payments against stripe-mock with made-up secrets, and what is there is kept. A key that is
+ * used without a mock address is a developer's own test key: no mock setting is added to it.
+ *
+ * @param {string} functionsFile content of the function's env file
+ * @param {string} localFile content of .env.local
+ */
+export function stripeValues(
+  functionsFile,
+  localFile,
+  generate = () => randomBytes(32).toString('hex'),
+) {
+  const local = parseEnv(localFile);
+  const webhookSecret =
+    parseEnv(functionsFile).STRIPE_WEBHOOK_SECRET ||
+    local.STRIPE_WEBHOOK_SECRET ||
+    `whsec_${generate()}`;
+  const ownKey = Boolean(local.STRIPE_SECRET_KEY) && !local.STRIPE_API_HOST;
+  const mock = {
+    STRIPE_SECRET_KEY: local.STRIPE_SECRET_KEY || ['sk', 'test', generate()].join('_'),
+    STRIPE_API_HOST: local.STRIPE_API_HOST || '127.0.0.1',
+    STRIPE_API_PORT: local.STRIPE_API_PORT || '12111',
+    STRIPE_API_PROTOCOL: local.STRIPE_API_PROTOCOL || 'http',
+  };
+  return {
+    local: {
+      ...(ownKey ? {} : mock),
+      APP_URL: local.APP_URL || 'http://localhost:3100',
+      STRIPE_WEBHOOK_SECRET: webhookSecret,
+    },
+    functions: { STRIPE_WEBHOOK_SECRET: webhookSecret },
+  };
+}
+
 /** @param {string} file */
 function readOptional(file) {
   return readFile(file, 'utf8').catch((error) => {
@@ -128,10 +162,17 @@ function readStatus() {
 async function main() {
   const functionsOnly = process.argv.includes('--function-secrets');
   const values = functionsOnly ? {} : publicValues(readStatus());
-  const inbound = inboundValues(await readOptional(FUNCTIONS_FILE), await readOptional(FILE));
-  await writeEnvFile(FUNCTIONS_FILE, inbound);
+  const functionsFile = await readOptional(FUNCTIONS_FILE);
+  const localFile = await readOptional(FILE);
+  const inbound = inboundValues(functionsFile, localFile);
+  const stripe = stripeValues(functionsFile, localFile);
+  await writeEnvFile(FUNCTIONS_FILE, { ...inbound, ...stripe.functions });
   if (functionsOnly) return;
-  await writeEnvFile(FILE, { ...values, INBOUND_HMAC_SECRET: inbound.INBOUND_HMAC_SECRET });
+  await writeEnvFile(FILE, {
+    ...values,
+    INBOUND_HMAC_SECRET: inbound.INBOUND_HMAC_SECRET,
+    ...stripe.local,
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
