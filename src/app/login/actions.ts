@@ -8,15 +8,15 @@ import type { ActionResult } from '@/lib/action-result';
 import { safeNextPath } from '@/lib/auth/next-path';
 import { roleHome } from '@/lib/auth/permissions';
 import { loadSessionContext, type Role } from '@/lib/auth/session';
+import { signInAttempts } from '@/lib/auth/sign-in-attempts';
 import { clientAddress } from '@/lib/client-address';
 import { createRateLimiter } from '@/lib/rate-limit';
 import { endSession } from '@/lib/supabase/end-session';
 import { createClient } from '@/lib/supabase/server';
 import { loginSchema, nextParamSchema } from './schemas';
 
-// Every sign-in reaches the auth service from this server's address and draws on one budget
-// there, so each client is limited twice: on all attempts, and more tightly on failed ones.
-const attempts = createRateLimiter({ limit: 20, windowMs: 5 * 60_000 });
+// Each client is limited twice: on all attempts (see sign-in-attempts.ts), and more tightly on
+// failed ones.
 const failures = createRateLimiter({ limit: 5, windowMs: 5 * 60_000 });
 
 const WRONG: ActionResult = { ok: false, error: 'Wrong email or password.' };
@@ -90,7 +90,7 @@ export async function signIn(
   }
 
   const key = clientAddress(await headers());
-  if (!attempts.check(key).allowed || !failures.check(key).allowed) return LIMITED;
+  if (!signInAttempts.check(key).allowed || !failures.check(key).allowed) return LIMITED;
 
   const result = await authenticate(parsed.data);
   if (result === 'refused') return WRONG;

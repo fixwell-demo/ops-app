@@ -30,9 +30,12 @@ export default function HomePage() {
         The back-office app for home repair and maintenance in the town of Northbay. It is being
         built step by step; these are the planned areas.
       </p>
-      <Button href="/login" className="mt-5">
-        Sign in
-      </Button>
+      <div className="mt-5 flex flex-wrap gap-3">
+        <Button href="/login">Sign in</Button>
+        <Button href="/demo/rls" variant="secondary">
+          See tenant isolation checked live
+        </Button>
+      </div>
       <ul className="mt-8 grid gap-4 sm:grid-cols-2">
         {plannedAreas.map((area) => (
           <li key={area.title} className="rounded-lg border border-slate-200 bg-white p-5">

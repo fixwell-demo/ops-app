@@ -30,3 +30,13 @@ for (const path of ['/approvals', '/board', '/inquiries', '/jobs']) {
     expect(await response.text()).toContain("The demo's database is not connected yet.");
   });
 }
+
+test('the isolation page offers no check and the run log is empty', async ({ page, request }) => {
+  await page.goto('/demo/rls');
+  await expect(page.getByText("The demo's database is not connected yet.")).toBeVisible();
+  await expect(page.getByRole('button')).toHaveCount(0);
+
+  const response = await request.get('/demo/runs?skill=supabase-rls');
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toEqual({ skill: 'supabase-rls', runs: [] });
+});
