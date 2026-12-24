@@ -42,7 +42,7 @@ entries:
     tests:
     runs:
   - skill: stripe-connect-payouts
-    title: Stripe Connect in test mode: deposit, hold and payout
+    title: 'Stripe Connect in test mode: deposit, hold and payout'
     status: planned
     url:
     try:
