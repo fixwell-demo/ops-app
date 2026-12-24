@@ -1,7 +1,14 @@
 /** The Attachments panel of a job, on a desktop and on a phone. */
 import type { APIRequestContext, Locator } from '@playwright/test';
 import { expect, gotoNotFound, type Page } from './fixtures';
-import { confirmDelete, expectScreen, replay, signInAs, type Account } from './helpers';
+import {
+  confirmDelete,
+  expectReachable,
+  expectScreen,
+  replay,
+  signInAs,
+  type Account,
+} from './helpers';
 import {
   addFile,
   fileRows,
@@ -47,20 +54,6 @@ async function send(page: Page) {
   const answered = page.waitForResponse((response) => response.request().method() === 'POST');
   await upload(page).click();
   await answered;
-}
-
-/** Nothing lies over the control and none of it is off to a side. */
-async function expectReachable(control: Locator) {
-  await control.evaluate((element) => element.scrollIntoView({ block: 'center' }));
-  const reached = await control.evaluate((element) => {
-    const box = element.getBoundingClientRect();
-    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-    return {
-      onTop: element === hit || element.contains(hit),
-      inside: box.left >= 0 && box.right <= document.documentElement.clientWidth,
-    };
-  });
-  expect(reached).toEqual({ onTop: true, inside: true });
 }
 
 /** Presses "Open" and returns the address the new tab asked for. */

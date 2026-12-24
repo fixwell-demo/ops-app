@@ -46,8 +46,8 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: src/app/(app)/jobs/[id]/deposit/
+    tests: e2e/deposit.spec.ts
     runs:
   - skill: human-approval-queue
     title: Approval queue for AI-drafted customer replies
