@@ -3,7 +3,8 @@
 -- paid_out, or expired, failed and refunded. A payout that fails, is cancelled or is returned by
 -- the bank puts the deposit back to paid. The office requests, expires and releases a deposit
 -- through the functions below, and an event changes one through apply_stripe_event: no API role
--- writes any of these tables.
+-- writes any of these tables. After a full refund nothing more is ever paid out, whatever the
+-- status was and whichever of the refund and the payment arrived first.
 --
 -- No Stripe id comes from a caller. The server makes every Checkout Session and payout from the
 -- stored deposit and stamps the deposit's id into it; an event is bound to a deposit by that
@@ -94,6 +95,9 @@ create table public.deposits (
   paid_out_at timestamptz,
   -- When a payout of the deposit last failed, was cancelled or was returned by the bank.
   returned_at timestamptz,
+  -- When a full refund was recorded. With it no payout is ever reserved again. The status is
+  -- refunded, or still says where the money was when the refund came (pending, released,
+  -- paid_out).
   refunded_at timestamptz,
   updated_at timestamptz not null default now(),
   -- The company is part of both keys, so a deposit cannot point into another tenant.
@@ -126,9 +130,15 @@ create table public.stripe_events (
   amount bigint,
   currency text check (currency ~ '^[a-z]{3}$'),
   deposit_id uuid,
+  -- The PaymentIntent of a full refund: a paid session that is applied after it looks here.
+  refunded_payment_intent_id text,
   received_at timestamptz not null default now(),
   outcome text not null check (outcome in ('applied', 'ignored', 'mismatch', 'out_of_order'))
 );
+
+create index stripe_events_refunded_payment_intent_id_idx
+  on public.stripe_events (refunded_payment_intent_id)
+  where refunded_payment_intent_id is not null;
 
 create table public.outbound_events (
   id uuid primary key default gen_random_uuid(),
@@ -347,7 +357,7 @@ $$;
 -- Reserves the payout, before any money moves: paid to released, once the job is done, and the
 -- epoch that the payout has to carry. For a released deposit with no payout reported yet it
 -- answers the same epoch and writes nothing, so that the server can try again. Null when there
--- is nothing to reserve.
+-- is nothing to reserve, and always once the payment has been refunded.
 create function public.release_deposit(p_deposit_id uuid)
 returns integer
 language plpgsql
@@ -382,6 +392,7 @@ begin
   for update;
 
   if not found
+    or deposit.refunded_at is not null
     or not (deposit.status = 'paid'
       or (deposit.status = 'released' and deposit.stripe_payout_id is null))
   then
@@ -409,7 +420,7 @@ $$;
 -- shape never matches.
 --
 --   duplicate     the id was recorded before; nothing else happens
---   applied       the deposit moved
+--   applied       the deposit moved, or a refund was recorded on it
 --   ignored       an unknown type, a session that is completed but not yet paid, a partial refund,
 --                 or an object that names no deposit of this database
 --   mismatch      live mode, or the account, amount, currency, deposit id or payout epoch is not
@@ -421,7 +432,14 @@ $$;
 --                 repeats the id in metadata.deposit_id and has the amount and currency
 --   payout        metadata.deposit_id; the account of the deposit, metadata.payout_epoch, the
 --                 amount less the fee and the currency
---   refund        the PaymentIntent that the paid session stored; a platform event
+--   refund        the PaymentIntent that the paid session stored; a platform event. One that
+--                 overtook the paid event finds the pending deposit by metadata.deposit_id, which
+--                 the charge has from the PaymentIntent, with the amount and currency
+--
+-- After a full refund: a paid deposit is refunded at once; a released or paid_out one keeps its
+-- status, as the money may have left, and ends refunded if the payout comes back; a pending one
+-- is refunded when its paid event arrives. Without the stamp on the charge the refund is only
+-- remembered, by its PaymentIntent, and the paid event finds it there.
 --
 -- It is in public because the API (PostgREST RPC) only reaches exposed schemas. It is security
 -- definer, so execute is the gate: the service role only, which needs no right to write.
@@ -458,6 +476,10 @@ declare
     false);
   session_id text;
   deposit public.deposits;
+  -- Found by the stamp alone: a refund that overtook the paid event.
+  by_stamp boolean := false;
+  -- The payment of this paid session was refunded before the session was applied.
+  refunded_first boolean := false;
   outbound_id uuid;
   result text := 'ignored';
   -- What an applied event did, for the run log.
@@ -494,14 +516,28 @@ begin
 
   -- The event goes in first: its primary key is what concurrent deliveries queue on.
   insert into public.stripe_events
-    (id, type, account, object_id, amount, currency, deposit_id, outcome)
+    (id, type, account, object_id, amount, currency, deposit_id, refunded_payment_intent_id,
+     outcome)
   values (p_event_id, p_type, p_account, target_id, object_amount,
     case when object_currency ~ '^[a-z]{3}$' then object_currency end,
-    coalesce(reference_id, stamp_id), result)
+    coalesce(reference_id, stamp_id),
+    case
+      when p_type = 'charge.refunded' and p_livemode is false and p_account is null
+        and p_object -> 'refunded' = 'true'::jsonb
+      then intent_id
+    end,
+    result)
   on conflict (id) do nothing;
 
   if not found then
     return 'duplicate';
+  end if;
+
+  -- A refund and the paid session of one PaymentIntent take turns. Neither may run past the
+  -- other unseen: the refund finds no deposit by that id until the session is applied, and the
+  -- session finds no refund until that one is committed. Taken before any row.
+  if intent_id is not null and (is_paid_session or p_type = 'charge.refunded') then
+    perform pg_advisory_xact_lock(hashtextextended('stripe_intent:' || intent_id, 0));
   end if;
 
   if p_livemode is distinct from false then
@@ -532,26 +568,35 @@ begin
     elsif deposit.status <> 'pending' then
       result := 'out_of_order';
     else
+      -- The refund may have come first: kept on the deposit, or only in the record of events.
+      refunded_first := is_paid_session and (deposit.refunded_at is not null or exists (
+        select 1 from public.stripe_events e where e.refunded_payment_intent_id = intent_id));
+
       update public.deposits
       set status = case
+          when refunded_first then 'refunded'::public.deposit_status
           when is_paid_session then 'paid'::public.deposit_status
           when p_type = 'checkout.session.expired' then 'expired'::public.deposit_status
           else 'failed'::public.deposit_status
         end,
         paid_at = case when is_paid_session then now() end,
+        refunded_at = case when refunded_first then coalesce(refunded_at, now())
+          else refunded_at end,
         stripe_checkout_session_id = coalesce(session_id, stripe_checkout_session_id),
         stripe_payment_intent_id = coalesce(intent_id, stripe_payment_intent_id)
       where id = deposit.id;
 
       result := 'applied';
       done := case
+        when refunded_first then 'deposit refunded; nothing to pay out'
         when is_paid_session then 'deposit marked paid; payout held'
         when p_type = 'checkout.session.expired' then 'checkout expired; deposit closed'
         else 'payment failed; deposit closed'
       end;
     end if;
 
-    if done is not null and is_paid_session then
+    -- A payment that is refunded already is not announced.
+    if done is not null and is_paid_session and not refunded_first then
       outbound_id := gen_random_uuid();
       insert into public.outbound_events (id, company_id, type, payload)
       select outbound_id, deposit.company_id, 'deposit.paid',
@@ -607,14 +652,20 @@ begin
     elsif deposit.status not in ('released', 'paid_out') then
       result := 'out_of_order';
     else
-      -- Held again. The next payout is of a new epoch, so nothing about this one matches again.
+      -- Held again, unless the payment was refunded meanwhile. The next payout would be of a new
+      -- epoch, so nothing about this one matches again.
       update public.deposits
-      set status = 'paid', payout_epoch = payout_epoch + 1, stripe_payout_id = null,
+      set status = case
+          when refunded_at is null then 'paid'::public.deposit_status
+          else 'refunded'::public.deposit_status
+        end,
+        payout_epoch = payout_epoch + 1, stripe_payout_id = null,
         released_at = null, released_by = null, paid_out_at = null, returned_at = now()
       where id = deposit.id;
       result := 'applied';
-      done := case deposit.status
-        when 'paid_out' then 'payout returned; deposit held again'
+      done := case
+        when deposit.refunded_at is not null then 'deposit refunded; nothing to pay out'
+        when deposit.status = 'paid_out' then 'payout returned; deposit held again'
         else 'payout failed; deposit held again'
       end;
     end if;
@@ -625,18 +676,43 @@ begin
     where d.stripe_payment_intent_id = intent_id
     for update;
 
+    if deposit.id is null then
+      select d.* into deposit
+      from public.deposits d
+      where d.id = stamp_id and d.status = 'pending' and d.stripe_payment_intent_id is null
+      for update;
+      by_stamp := found;
+    end if;
+
     if p_account is not null then
       result := 'mismatch';
     elsif deposit.id is null or p_object -> 'refunded' is distinct from 'true'::jsonb then
       null;
-    -- After a release the money may be on its way: a matter for the operator.
-    elsif deposit.status <> 'paid' then
+    elsif by_stamp and (
+      intent_id is null
+      or p_object -> 'amount' is distinct from to_jsonb(deposit.amount_minor)
+      or object_currency is distinct from deposit.currency)
+    then
+      result := 'mismatch';
+    elsif deposit.refunded_at is not null
+      or deposit.status not in ('pending', 'paid', 'released', 'paid_out')
+    then
       result := 'out_of_order';
     else
-      update public.deposits set status = 'refunded', refunded_at = now()
+      -- Only a paid deposit, whose money is still here, changes its status now.
+      update public.deposits
+      set refunded_at = now(),
+        status = case status
+          when 'paid' then 'refunded'::public.deposit_status
+          else status
+        end
       where id = deposit.id;
       result := 'applied';
-      done := 'deposit refunded; nothing to pay out';
+      done := case
+        when deposit.status in ('released', 'paid_out')
+          then 'refund recorded after release; no further payout'
+        else 'deposit refunded; nothing to pay out'
+      end;
     end if;
   end if;
 

@@ -287,14 +287,14 @@ isOneToOne: false
                   ]
                 },"stripe_events": {
                   Row: {
-                    "account": string | null,"amount": number | null,"currency": string | null,"deposit_id": string | null,"id": string,"object_id": string | null,"outcome": string,"received_at": string,"type": string
+                    "account": string | null,"amount": number | null,"currency": string | null,"deposit_id": string | null,"id": string,"object_id": string | null,"outcome": string,"received_at": string,"refunded_payment_intent_id": string | null,"type": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "account"?: string | null,"amount"?: number | null,"currency"?: string | null,"deposit_id"?: string | null,"id": string,"object_id"?: string | null,"outcome": string,"received_at"?: string,"type": string
+                    "account"?: string | null,"amount"?: number | null,"currency"?: string | null,"deposit_id"?: string | null,"id": string,"object_id"?: string | null,"outcome": string,"received_at"?: string,"refunded_payment_intent_id"?: string | null,"type": string
                   }
                   Update: {
-                    "account"?: string | null,"amount"?: number | null,"currency"?: string | null,"deposit_id"?: string | null,"id"?: string,"object_id"?: string | null,"outcome"?: string,"received_at"?: string,"type"?: string
+                    "account"?: string | null,"amount"?: number | null,"currency"?: string | null,"deposit_id"?: string | null,"id"?: string,"object_id"?: string | null,"outcome"?: string,"received_at"?: string,"refunded_payment_intent_id"?: string | null,"type"?: string
                   }
                   Relationships: [
                     
