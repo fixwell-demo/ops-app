@@ -30,8 +30,8 @@ entries:
     status: planned
     url:
     try:
-    source: src/lib/auth/
-    tests: e2e/session.spec.ts
+    source: src/app/(app)/jobs/[id]/files/
+    tests: e2e/job-files.spec.ts
     runs:
   - skill: nextjs-supabase-app
     title: Next.js App Router application on Supabase

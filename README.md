@@ -115,6 +115,19 @@ No reply to a customer is queued until a person approves it (`/approvals`).
 - An approved reply is queued in the `outbox` table. The demo has no mail provider and does not send email.
 - Migration: `supabase/migrations/20261224121203_reply_drafts.sql`. Tests: `supabase/tests/110_reply_drafts.test.sql` and `e2e/approvals.spec.ts`.
 
+## Job files
+
+Photos and PDFs attached to a job, kept in the private Storage bucket `job-files` under `<company id>/<job id>/<file id>.<ext>`.
+
+- Who can see a job can see its files: office roles of the company and the assigned technician. They can also add files unless the job is cancelled.
+- Admins and managers delete any file; an uploader deletes their own while the job is not done.
+- Row-level policies on `job_files` and `storage.objects` enforce this, with every call made in the user's own session.
+- The app takes JPEG, PNG, WebP and PDF, decided by the file's leading bytes, not its name.
+- A permitted user uploading through the Storage API directly is checked by declared type only. So files are only ever linked on the storage host, never embedded or served from the app.
+- The app's links are signed and last 60 seconds.
+- Limits: 5 MB per file, 10 files per job, 60 per company until the nightly reset.
+- Migration: `supabase/migrations/20261224125045_job_files.sql`. Tests: `supabase/tests/120_job_files.test.sql`, `e2e/job-files.spec.ts` and `e2e/job-files-api.spec.ts`.
+
 ## Running it locally
 
 Prerequisites: Node 22 and Docker.
@@ -123,6 +136,7 @@ Prerequisites: Node 22 and Docker.
 npm ci
 npm run stack:start   # local Supabase: database, auth, REST, realtime, storage
 npm run env:local     # writes SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to .env.local
+npm run seed:files    # uploads two sample job files per company
 npm run dev
 ```
 
@@ -148,8 +162,9 @@ It covers:
 - pgTAP database tests: every row-level security policy for every role, from both companies
 - Playwright on desktop and on a 375 px phone viewport: sign-in per role, tenant
   isolation, the inquiry-to-job workflow, session protection, the live job board across two
-  sessions and two companies, the approval queue from webhook to decision; and once over
-  plain HTTP, the inbound webhook with bad signatures, replays and concurrent deliveries
+  sessions and two companies, the approval queue from webhook to decision, job files with
+  their type, size and delete rules; and once over plain HTTP, the inbound webhook with bad
+  signatures, replays and concurrent deliveries, and the Storage API with each user's token
 
 ## Configuration
 

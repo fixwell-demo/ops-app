@@ -4,8 +4,8 @@ import { SENTINEL_ENV } from './e2e/sentinels';
 // Set to test an app that is already running, such as the container. No server is started then.
 const external = process.env.PLAYWRIGHT_BASE_URL;
 const baseURL = external || 'http://localhost:3100';
-// Plain HTTP against the inbound webhook: no viewport, so it runs once.
-const apiTests = '**/webhook.spec.ts';
+// Plain HTTP against the inbound webhook and Storage: no viewport matters, so they run once.
+const apiTests = ['**/webhook.spec.ts', '**/job-files-api.spec.ts'];
 
 export default defineConfig({
   testDir: './e2e',

@@ -104,7 +104,7 @@ export async function expectAccepted(response: APIResponse): Promise<string> {
 const tokens = new Map<Account, string>();
 
 /** The headers of a signed-in demo user: the publishable key and their own token. */
-async function sessionOf(request: APIRequestContext, account: Account) {
+export async function sessionOf(request: APIRequestContext, account: Account) {
   const apikey = localEnv('SUPABASE_PUBLISHABLE_KEY');
   let token = tokens.get(account);
   if (!token) {
