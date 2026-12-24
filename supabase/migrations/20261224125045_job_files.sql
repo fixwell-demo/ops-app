@@ -10,6 +10,9 @@
 -- policy any more and stay until the bucket is emptied through the Storage API, with the
 -- service role, by the reset of the demo data.
 --
+-- A company holds 60 files at most, so that the demo logins cannot fill the storage between two
+-- resets. The objects left by a deleted job count too: deleting jobs makes no room.
+--
 -- The bucket is made here and not in config.toml: "supabase db push" applies migrations to a
 -- hosted project, and the buckets of config.toml need a command of their own.
 --
@@ -204,10 +207,12 @@ as $$
   )
 $$;
 
--- Ten files per job. It runs after the insert policy, so that someone without the job is told
--- nothing about its files. The lock on the job makes concurrent inserts take turns, and each
--- then counts what the ones before it committed. P0004 is assert_failure to PL/pgSQL: a
--- "when others" handler does not catch it.
+-- Ten files per job and 60 per company. It runs after the insert policy, so that someone without
+-- the job is told nothing about its files. The one lock, on the company row, makes concurrent
+-- inserts of a company take turns, and each then counts what the ones before it committed. It
+-- covers the count per job too, as every file of a job carries the company of the job. It does
+-- not stand in the way of the foreign keys that point at the company. P0004 is assert_failure to
+-- PL/pgSQL: a "when others" handler does not catch it.
 create function private.limit_job_files()
 returns trigger
 language plpgsql
@@ -215,12 +220,23 @@ security definer
 set search_path = ''
 as $$
 begin
-  perform 1 from public.jobs j where j.id = new.job_id for no key update;
+  perform 1 from public.companies c where c.id = new.company_id for no key update;
   if (
     select count(*) from public.job_files f
     where f.company_id = new.company_id and f.job_id = new.job_id
   ) > 10 then
     raise exception 'a job takes at most 10 files' using errcode = 'P0004';
+  end if;
+  -- A path that has a row, a stored object or both is one file.
+  if (
+    select count(*) from (
+      select f.object_path from public.job_files f where f.company_id = new.company_id
+      union
+      select o.name from storage.objects o
+      where o.bucket_id = 'job-files' and o.name like new.company_id::text || '/%'
+    ) files
+  ) > 60 then
+    raise exception 'this company has reached its file limit' using errcode = 'P0006';
   end if;
   return null;
 end

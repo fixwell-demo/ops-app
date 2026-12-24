@@ -5,7 +5,7 @@
 -- deletes the row of storage.objects and, for an upload, rolls the probe back. The tests run the
 -- same statements, with the two settings the service sets on its transaction.
 begin;
-select plan(693);
+select plan(710);
 select tests.create_fixture();
 
 -- What the Storage service sets before a standard upload and before any delete.
@@ -607,6 +607,126 @@ select is(
 select is(
   (select count(*)::int from public.job_files where job_id = tests.job('a_tech1')), 9,
   'and it leaves the job as it was');
+
+-- Sixty files per company
+
+create function pg_temp.extra_job(c text, n int) returns uuid language sql as $$
+  select (repeat(c, 8) || '-2222-4000-8000-0000000001' || lpad(n::text, 2, '0'))::uuid
+$$;
+
+-- An insert of one or more files of a job of company `c`, by `uploader`.
+create function pg_temp.files_sql(c text, job uuid, uploader text, n int default 1)
+returns text language sql as $$
+  select format(
+    'insert into public.job_files (id, company_id, job_id, object_path, original_name,
+       content_type, size_bytes, uploaded_by)
+     select i.id, %L, %L, %L || i.id || ''.png'', ''photo.png'', ''image/png'', 68, %L
+     from (select gen_random_uuid() as id from generate_series(1, %s)) i',
+    tests.company(c), job, tests.company(c) || '/' || job || '/', tests.uid(uploader), n)
+$$;
+
+create function pg_temp.fill(job uuid, n int) returns void language plpgsql as $$
+begin
+  execute pg_temp.files_sql('a', job, 'a_dispatcher', n);
+end $$;
+
+create function pg_temp.files_of(c text) returns int language sql as $$
+  select count(*)::int from public.job_files where company_id = tests.company(c)
+$$;
+
+create function pg_temp.remove_one(job uuid) returns void language sql as $$
+  delete from public.job_files
+  where id = (select id from public.job_files where job_id = job order by id limit 1)
+$$;
+
+delete from public.job_files;
+delete from storage.objects where bucket_id = 'job-files';
+insert into public.jobs (id, company_id, title, service_type, address)
+select pg_temp.extra_job('a', n), tests.company('a'), 'Extra job ' || n, 'plumbing',
+  '4 Dune Way, Northbay'
+from generate_series(1, 7) n;
+select pg_temp.fill(pg_temp.extra_job('a', n), 10) from generate_series(1, 5) n;
+select pg_temp.fill(pg_temp.extra_job('a', 6), 9);
+
+select is(pg_temp.files_of('a'), 59, 'company A holds 59 files, no job more than ten');
+select is(
+  pg_temp.limit_attempt('a_dispatcher',
+    pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher')),
+  'accepted', 'the sixtieth file of a company is taken');
+select is(
+  pg_temp.limit_attempt(v.w, pg_temp.files_sql('a', v.job, v.w)),
+  'error P0006',
+  tests.who(v.w) || ' cannot add a 61st file, whatever room the job has')
+from (values
+  ('a_admin', pg_temp.extra_job('a', 7)),
+  ('a_dispatcher', pg_temp.extra_job('a', 6)),
+  ('a_tech1', tests.job('a_tech1'))
+) v(w, job);
+select throws_ok(
+  pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher'),
+  'P0006', 'this company has reached its file limit',
+  'the refusal names the limit of the company, for the database owner too');
+select is(
+  pg_temp.limit_attempt('a_tech2',
+    pg_temp.files_sql('a', tests.job('a_tech1'), 'a_tech2')),
+  'error 42501', 'someone without the job learns nothing about the files of the company');
+select is(
+  pg_temp.limit_attempt('b_dispatcher',
+    pg_temp.files_sql('b', tests.job('b_tech1'), 'b_dispatcher')),
+  'accepted', 'another company is not affected');
+
+select pg_temp.remove_one(pg_temp.extra_job('a', 1));
+select is(
+  pg_temp.limit_attempt('a_dispatcher',
+    pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher')),
+  'accepted', 'removing a file frees a slot');
+select is(
+  pg_temp.limit_attempt('a_dispatcher',
+    pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher')),
+  'error P0006', 'and only one');
+
+select pg_temp.remove_one(pg_temp.extra_job('a', 2));
+select pg_temp.remove_one(pg_temp.extra_job('a', 2));
+select is(
+  pg_temp.limit_attempt('a_dispatcher',
+    pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher', 3)),
+  'error P0006', 'one statement cannot take a company past sixty either');
+select is(pg_temp.files_of('a'), 58, 'and it leaves the company as it was');
+
+-- What is stored counts, with or without a row, and a file with its object counts once.
+select pg_temp.fill(pg_temp.extra_job('a', 2), 1);
+select pg_temp.store(object_path) from public.job_files where company_id = tests.company('a');
+select is(
+  pg_temp.limit_attempt('a_dispatcher',
+    pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher')),
+  'accepted', 'a row and its stored object are one file');
+
+select is(
+  tests.effect('a_manager',
+    format('delete from public.jobs where id = %L', pg_temp.extra_job('a', 3)),
+    'select pg_temp.files_of(''a'')::text'),
+  '50', 'deleting a job with ten stored files takes their rows');
+select is(
+  pg_temp.limit_attempt('a_dispatcher',
+    pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher')),
+  'error P0006',
+  'its stored objects still count, so deleting jobs does not make room');
+select is(
+  pg_temp.limit_attempt('b_dispatcher',
+    pg_temp.files_sql('b', tests.job('b_tech1'), 'b_dispatcher')),
+  'accepted', 'and they count against their own company only');
+
+delete from storage.objects o
+where o.bucket_id = 'job-files'
+  and not exists (select 1 from public.job_files f where f.object_path = o.name);
+select is(
+  pg_temp.limit_attempt('a_dispatcher',
+    pg_temp.files_sql('a', pg_temp.extra_job('a', 7), 'a_dispatcher')),
+  'accepted', 'once the leftover objects are gone there is room again');
+
+delete from public.job_files;
+delete from storage.objects where bucket_id = 'job-files';
+select pg_temp.add_row('a_tech1', pg_temp.fid(n), 'a_dispatcher') from generate_series(1, 9) n;
 
 -- Deleting what the files hang on
 
