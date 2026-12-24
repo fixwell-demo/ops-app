@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Request } from '@playwright/test';
 import { expect, type Page } from './fixtures';
 
 export type Account =
@@ -146,4 +147,19 @@ export async function createJob(page: Page, title: string): Promise<string> {
 export async function confirmDelete(page: Page, what: 'inquiry' | 'job'): Promise<void> {
   await page.getByText(`Delete ${what}`, { exact: true }).click();
   await page.getByRole('button', { name: 'Confirm delete' }).click();
+}
+
+/** Sends a captured action call with the cookies of another page's visitor. */
+export async function replay(page: Page, request: Request) {
+  const headers = Object.fromEntries(
+    Object.entries(await request.allHeaders()).filter(
+      ([name]) => !name.startsWith(':') && !['cookie', 'content-length', 'host'].includes(name),
+    ),
+  );
+  expect(headers).toHaveProperty('next-action');
+  return page.context().request.post(request.url(), {
+    headers,
+    data: request.postDataBuffer()!,
+    maxRedirects: 0,
+  });
 }

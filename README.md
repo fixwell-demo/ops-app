@@ -103,6 +103,18 @@ node scripts/send-inquiry.mjs --fixture plumbing --bad-signature       # 401
 node scripts/send-inquiry.mjs --fixture plumbing --stale               # 401
 ```
 
+## Approval queue
+
+No reply to a customer is queued until a person approves it (`/approvals`).
+
+- Drafts: an inquiry that arrives through the webhook gets one from a sample template; a separate drafting service is to follow. The seed adds some.
+- Draft text is untrusted input: length-capped, stored and shown as plain text, never as HTML or a link.
+- Admins, managers and dispatchers of the company can read drafts; only admins and managers can edit, approve or reject.
+- A draft goes from pending to approved or rejected (a rejection needs a note), once. The decision is kept, and its inquiry can then no longer be deleted.
+- An approval is tied to the address the approver saw: if the inquiry's address has changed, it is refused.
+- An approved reply is queued in the `outbox` table. The demo has no mail provider and does not send email.
+- Migration: `supabase/migrations/20261224121203_reply_drafts.sql`. Tests: `supabase/tests/110_reply_drafts.test.sql` and `e2e/approvals.spec.ts`.
+
 ## Running it locally
 
 Prerequisites: Node 22 and Docker.
@@ -135,8 +147,8 @@ It covers:
 - pgTAP database tests: every row-level security policy for every role, from both companies
 - Playwright on desktop and on a 375 px phone viewport: sign-in per role, tenant
   isolation, the inquiry-to-job workflow, session protection, the live job board across two
-  sessions and two companies; and once over plain HTTP, the inbound webhook with bad
-  signatures, replays and concurrent deliveries
+  sessions and two companies, the approval queue from webhook to decision; and once over
+  plain HTTP, the inbound webhook with bad signatures, replays and concurrent deliveries
 
 ## Configuration
 

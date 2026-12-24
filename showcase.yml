@@ -54,6 +54,6 @@ entries:
     status: planned
     url:
     try:
-    source:
-    tests:
+    source: src/app/(app)/approvals/
+    tests: e2e/approvals.spec.ts
     runs:

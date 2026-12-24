@@ -127,7 +127,7 @@ async function sessionOf(request: APIRequestContext, account: Account) {
 export async function rows(
   request: APIRequestContext,
   account: Account,
-  table: 'inquiries' | 'inbound_events',
+  table: 'inquiries' | 'inbound_events' | 'reply_drafts' | 'outbox',
   filter: Record<string, string>,
 ): Promise<Record<string, unknown>[]> {
   const response = await request.get(`${localEnv('NEXT_PUBLIC_SUPABASE_URL')}/rest/v1/${table}`, {
@@ -136,6 +136,25 @@ export async function rows(
   });
   expect(response.status(), `reading ${table} as ${account}`).toBe(200);
   return response.json();
+}
+
+/** Changes one inquiry through the REST API, for what no screen offers. */
+export async function updateInquiry(
+  request: APIRequestContext,
+  account: Account,
+  id: string,
+  patch: Record<string, unknown>,
+): Promise<void> {
+  const response = await request.patch(
+    `${localEnv('NEXT_PUBLIC_SUPABASE_URL')}/rest/v1/inquiries`,
+    {
+      headers: { ...(await sessionOf(request, account)), Prefer: 'return=representation' },
+      params: { id: `eq.${id}` },
+      data: patch,
+    },
+  );
+  expect(response.status(), `changing an inquiry as ${account}`).toBe(200);
+  expect(await response.json(), 'the changed rows').toHaveLength(1);
 }
 
 export const inquiriesOf = (request: APIRequestContext, marker: string) =>
@@ -165,6 +184,10 @@ export const removeInquiry = (
   id: string,
   options?: { kept: boolean },
 ) => deleteInquiries(request, { id: `eq.${id}` }, options);
+
+/** Deletes the inquiries of a test that may be; those with a decided reply stay as records. */
+export const removeUndecidedInquiries = (request: APIRequestContext, marker: string) =>
+  deleteInquiries(request, { customer_name: `like.*${marker}*` }, { kept: true });
 
 /**
  * A marker for the customer names of one test. The inquiries carrying it are deleted afterwards,
