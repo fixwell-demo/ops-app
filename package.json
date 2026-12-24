@@ -19,7 +19,8 @@
     "verify:bundle": "export SUPABASE_SERVICE_ROLE_KEY=bundle-check-sentinel-service-role STRIPE_SECRET_KEY=bundle-check-sentinel-stripe-secret STRIPE_WEBHOOK_SECRET=bundle-check-sentinel-stripe-webhook INBOUND_HMAC_SECRET=bundle-check-sentinel-inbound-hmac && next build && node scripts/check-bundle-secrets.mjs",
     "db:start": "supabase db start",
     "db:stop": "supabase stop",
-    "test:db": "supabase test db"
+    "test:db": "supabase test db",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "next": "^16.5.3",
@@ -27,6 +28,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "~1.66.0",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^22.20.8",
     "@types/react": "^19.3.4",
