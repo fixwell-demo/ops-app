@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { can, type Action } from './permissions';
 import type { Role } from './session';
 
-// The role table of the row-level security policies.
+// The role table of the row-level security policies (board:read: who may join the job channel).
 const TABLE: [Action, Record<Role, boolean>][] = [
   ['inquiry:read', { admin: true, manager: true, dispatcher: true, technician: false }],
   ['inquiry:write', { admin: true, manager: true, dispatcher: true, technician: false }],
@@ -11,6 +11,7 @@ const TABLE: [Action, Record<Role, boolean>][] = [
   ['job:write', { admin: true, manager: true, dispatcher: true, technician: false }],
   ['job:delete', { admin: true, manager: true, dispatcher: false, technician: false }],
   ['job:progress', { admin: true, manager: true, dispatcher: true, technician: true }],
+  ['board:read', { admin: true, manager: true, dispatcher: true, technician: false }],
 ];
 
 const cases = TABLE.flatMap(([action, roles]) =>

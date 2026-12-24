@@ -23,6 +23,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const { companyName, displayName, role } = session;
 
   const items: NavItem[] = [];
+  if (can(role, 'board:read')) items.push({ href: '/board', label: 'Board' });
   if (can(role, 'inquiry:read')) items.push({ href: '/inquiries', label: 'Inquiries' });
   if (can(role, 'job:read')) {
     items.push({ href: '/jobs', label: role === 'technician' ? 'My jobs' : 'Jobs' });

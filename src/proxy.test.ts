@@ -91,7 +91,7 @@ describe('Server Action requests without a user', () => {
 });
 
 describe('route protection', () => {
-  const PROTECTED = ['/inquiries', '/inquiries/new', '/jobs', '/jobs/123'];
+  const PROTECTED = ['/inquiries', '/inquiries/new', '/jobs', '/jobs/123', '/board'];
   const PUBLIC = ['/', '/login', '/api/health', '/nope', '/jobsite', '/inquiries-help'];
 
   it('lets the browser connect to Supabase over http and websockets', async () => {

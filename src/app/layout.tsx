@@ -21,7 +21,9 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
     <html lang="en">
       <body className="flex min-h-dvh flex-col bg-slate-50 text-slate-900 antialiased">
         <DemoNotice />
-        <div className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:py-12">{children}</div>
+        <div className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 has-data-wide:max-w-6xl sm:py-12">
+          {children}
+        </div>
         <footer className="border-t border-slate-200 px-4 py-6 text-center text-sm text-slate-600">
           Fixwell is a fictional company. This is a working demo lab by Andrei Hurjui; all data is
           made up.

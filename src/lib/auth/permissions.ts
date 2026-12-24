@@ -7,7 +7,8 @@ export type Action =
   | 'job:read'
   | 'job:write'
   | 'job:delete'
-  | 'job:progress';
+  | 'job:progress'
+  | 'board:read';
 
 const OFFICE: readonly Action[] = [
   'inquiry:read',
@@ -15,6 +16,7 @@ const OFFICE: readonly Action[] = [
   'job:read',
   'job:write',
   'job:progress',
+  'board:read',
 ];
 const EVERYTHING: readonly Action[] = [...OFFICE, 'inquiry:delete', 'job:delete'];
 
