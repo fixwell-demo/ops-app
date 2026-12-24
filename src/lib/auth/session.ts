@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { redirect } from 'next/navigation';
 import { cache } from 'react';
 import type { Database } from '@/lib/database.types';
+import { supabaseConfig } from '@/lib/env';
 import { AuthUnavailableError, isAuthUnavailable, refreshFailed } from '@/lib/supabase/auth-fetch';
 import { createClient } from '@/lib/supabase/server';
 
@@ -59,7 +60,7 @@ export async function loadSessionContext(
 
 /** Null without a verified user who belongs to a company. Looked up once per request. */
 export const getSessionContext = cache(async (): Promise<SessionContext | null> =>
-  loadSessionContext(await createClient()),
+  supabaseConfig() ? loadSessionContext(await createClient()) : null,
 );
 
 export async function requireSession(): Promise<SessionContext> {
@@ -73,6 +74,7 @@ export async function requireSession(): Promise<SessionContext> {
  * refresh the session and write the cookie.
  */
 export async function requireRole(allowed: readonly Role[]): Promise<SessionContext> {
+  if (!supabaseConfig()) throw new ForbiddenError();
   const session = await loadSessionContext(await createClient({ canPersist: true }));
   if (!session || !allowed.includes(session.role)) throw new ForbiddenError();
   return session;

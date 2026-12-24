@@ -19,8 +19,8 @@ const CLIENT_IP_HEADER = 'cf-connecting-ip';
 
 // Name printed by `supabase status -o env` -> name the app reads. Public values only.
 const NAMES = {
-  API_URL: 'NEXT_PUBLIC_SUPABASE_URL',
-  PUBLISHABLE_KEY: 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
+  API_URL: 'SUPABASE_URL',
+  PUBLISHABLE_KEY: 'SUPABASE_PUBLISHABLE_KEY',
 };
 
 const NOT_RUNNING = 'The local Supabase stack is not running. Start it with: npm run stack:start';

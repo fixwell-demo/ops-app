@@ -1,0 +1,44 @@
+# Runs on the Fixwell server as project `ops-app`. The contract:
+# https://github.com/fixwell-demo/infra/blob/main/docs/deploying-a-project.md
+# Settings are read from .env on the server; .env.example lists their names.
+# No `reset` service yet: it comes with the demo reset function.
+services:
+  ops-app:
+    image: ghcr.io/fixwell-demo/ops-app:${IMAGE_TAG:?}
+    restart: unless-stopped
+    env_file: .env
+    # Not a secret, so not left to .env. The server takes traffic from Cloudflare only, which
+    # sets this header; X-Forwarded-For would end in Cloudflare's own address.
+    environment: [CLIENT_IP_HEADER=cf-connecting-ip]
+    networks: [edge]
+    read_only: true
+    user: '10001:10001'
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 512m
+    pids_limit: 200
+    tmpfs:
+      - /tmp
+      - /app/.next/cache:uid=10001,gid=10001
+    healthcheck:
+      # The image has no wget or curl.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.ops-app.rule=Host(`app.fixwelldemo.com`)
+      - traefik.http.routers.ops-app.entrypoints=websecure
+      - traefik.http.routers.ops-app.tls=true
+      # No csp-baseline: the app sends its own Content-Security-Policy.
+      - traefik.http.services.ops-app.loadbalancer.server.port=3000
+
+networks:
+  edge:
+    external: true

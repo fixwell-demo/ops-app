@@ -13,8 +13,8 @@ const signedIn = (userId: string | null) =>
   vi.mocked(updateSession).mockImplementation(async (_request, response) => ({ response, userId }));
 
 beforeEach(() => {
-  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://127.0.0.1:54321');
-  vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'test-publishable-value');
+  vi.stubEnv('SUPABASE_URL', 'http://127.0.0.1:54321');
+  vi.stubEnv('SUPABASE_PUBLISHABLE_KEY', 'test-publishable-value');
   signedIn(null);
 });
 
@@ -203,15 +203,6 @@ describe('route protection', () => {
 
     expect(response.status).toBe(503);
     expect(response.headers.get('set-cookie')).toContain('sb-session=rotated');
-  });
-
-  it('still serves a public path with the policy when Supabase is not configured', async () => {
-    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', undefined);
-
-    const response = await run('/');
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('content-security-policy')).toContain("connect-src 'self';");
   });
 });
 

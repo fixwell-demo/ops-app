@@ -18,3 +18,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      # Follows the Node version in .nvmrc.
+      - dependency-name: node
+        update-types: ['version-update:semver-major']

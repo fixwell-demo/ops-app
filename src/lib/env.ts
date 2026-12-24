@@ -1,31 +1,48 @@
+// Server only. These are read while the app runs, never at build time, so one image works on
+// any server; a client component gets them as props. None of the names may start with
+// NEXT_PUBLIC_, which Next would replace with the value of the build.
 import { z } from 'zod';
 
-// One schema per variable, not z.object(): zod's object parser probes for eval, which
-// the Content-Security-Policy reports as a violation in the browser.
-const schemas = {
-  NEXT_PUBLIC_SUPABASE_URL: z.url({ protocol: /^https?$/ }),
-  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: z.string().min(1),
-};
+export type SupabaseConfig = { url: string; publishableKey: string };
 
-function parse(name: keyof typeof schemas, value: string | undefined): string {
-  const result = schemas[name].safeParse(value);
-  // The value stays out of the message: it can end up in logs.
-  if (!result.success) throw new Error(`Environment variable ${name} is missing or malformed`);
-  return result.data;
+export class NotConfiguredError extends Error {
+  constructor() {
+    super('Supabase is not configured');
+    this.name = 'NotConfiguredError';
+  }
 }
 
-/**
- * Validated on first use, so a build does not need the values. Each `process.env.X`
- * is written out in full: that is what Next replaces in the browser bundle.
- */
-export const publicEnv = {
-  get NEXT_PUBLIC_SUPABASE_URL(): string {
-    return parse('NEXT_PUBLIC_SUPABASE_URL', process.env.NEXT_PUBLIC_SUPABASE_URL);
-  },
-  get NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY(): string {
-    return parse(
-      'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
-    );
-  },
-};
+const urlSchema = z.url({ protocol: /^https?$/ });
+
+// On globalThis: the proxy and the pages are bundled apart, each with a copy of this module.
+const REPORTED = Symbol.for('fixwell.env.reported');
+const globals = globalThis as { [REPORTED]?: Set<string> };
+
+/** Once per process: this is asked on every request. Values can end up in logs, so none is. */
+function report(name: string, problem: 'malformed' | 'missing'): void {
+  const reported = (globals[REPORTED] ??= new Set());
+  if (reported.has(name)) return;
+  reported.add(name);
+  console.error(`Environment variable ${name} is ${problem}: running as not configured`);
+}
+
+/** Null when a value is missing or unusable. The app then serves what needs no database. */
+export function supabaseConfig(): SupabaseConfig | null {
+  const url = process.env.SUPABASE_URL;
+  const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+  // Neither one set is a server that is not connected yet; one of the two is a mistake.
+  if (!url && publishableKey) report('SUPABASE_URL', 'missing');
+  if (url && !publishableKey) report('SUPABASE_PUBLISHABLE_KEY', 'missing');
+  if (url && !urlSchema.safeParse(url).success) {
+    report('SUPABASE_URL', 'malformed');
+    return null;
+  }
+  return url && publishableKey ? { url, publishableKey } : null;
+}
+
+/** For code that is only reached with a signed-in user, so with a configured server. */
+export function requireSupabaseConfig(): SupabaseConfig {
+  const config = supabaseConfig();
+  if (!config) throw new NotConfiguredError();
+  return config;
+}

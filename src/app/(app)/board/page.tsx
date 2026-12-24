@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { PageHeader } from '@/components/ui/page-header';
 import { can } from '@/lib/auth/permissions';
 import { requireSession } from '@/lib/auth/session';
+import { requireSupabaseConfig } from '@/lib/env';
 import { formatDateTime } from '@/lib/format';
 import { JOB_STATUS_LABELS, SERVICE_TYPE_LABELS } from '@/lib/labels';
 import { jobsTopic } from '@/lib/realtime/topics';
@@ -15,6 +16,7 @@ export default async function BoardPage() {
   const { role, companyId } = await requireSession();
   if (!can(role, 'board:read')) notFound();
 
+  const { url, publishableKey } = requireSupabaseConfig();
   const supabase = await createClient();
   const [jobs, team] = await Promise.all([
     supabase
@@ -35,7 +37,7 @@ export default async function BoardPage() {
     // data-wide: the root layout gives the four columns more room.
     <div data-wide>
       <PageHeader title="Board" description="Jobs by status. Done shows the last 7 days." />
-      <LiveBoard topic={jobsTopic(companyId)}>
+      <LiveBoard topic={jobsTopic(companyId)} supabaseUrl={url} publishableKey={publishableKey}>
         <div className="grid gap-3 lg:grid-cols-4 lg:items-start">
           {BOARD_STATUSES.map((status) => {
             const cards = jobs.data.filter((job) => job.status === status);

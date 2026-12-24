@@ -1,0 +1,16 @@
+# Nothing goes into the build but what is named here.
+*
+!package.json
+!package-lock.json
+!next.config.ts
+!postcss.config.mjs
+!tsconfig.json
+!src
+!public
+!deploy/strip-internal-headers.cjs
+
+**/.env*
+**/*.local.md
+**/.DS_Store
+**/*.test.ts
+src/test
