@@ -123,9 +123,10 @@ describe('showcase.yml', () => {
     expect(readFileSync('README.md', 'utf8')).toContain('\n## Inbound webhook\n');
   });
 
-  it('keeps every entry planned, and promises nothing for what is not built', () => {
-    expect(new Set(showcase.entries.map(({ status }) => status))).toEqual(new Set(['planned']));
+  it('marks live what a visitor can try, and promises nothing for what is not connected', () => {
+    for (const { skill, status } of BUILT) expect(status, skill!).toBe('live');
     const stripe = entry('stripe-connect-payouts');
+    expect(stripe.status).toBe('planned');
     expect([stripe.url, stripe.try, stripe.runs]).toEqual([null, null, null]);
   });
 

@@ -19,13 +19,13 @@ and all data is made up.
 
 | Feature | Status |
 |---|---|
-| Row-level security per tenant, proven by pgTAP tests | planned |
-| Live job board on Supabase Realtime | planned |
-| Edge Functions for signed webhooks | planned |
-| Supabase Auth with roles, and Storage with signed links | planned |
-| Next.js App Router application on Supabase | planned |
+| Row-level security per tenant, proven by pgTAP tests | live |
+| Live job board on Supabase Realtime | live |
+| Edge Functions for signed webhooks | live |
+| Supabase Auth with roles, and Storage with signed links | live |
+| Next.js App Router application on Supabase | live |
 | Stripe Connect in test mode: deposit, hold and payout | planned |
-| Approval queue for AI-drafted customer replies | planned |
+| Approval queue for AI-drafted customer replies | live |
 
 `showcase.yml` lists each feature with its live address, how to try it, and where
 its source and tests are.
