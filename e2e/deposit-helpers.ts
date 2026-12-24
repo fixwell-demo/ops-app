@@ -3,8 +3,8 @@
  * signed events as `npm run send:stripe-event` builds them. A job with a deposit cannot be
  * deleted, so these stay until the next reset, under titles no other test or run has.
  *
- * A company may request 20 deposits a day. One run of the suite requests three of Fixwell's and
- * three of Harbourline's: mind that before adding one.
+ * A company may request 20 deposits a day. One run of the suite requests four of Fixwell's and
+ * five of Harbourline's: mind that before adding one.
  */
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';

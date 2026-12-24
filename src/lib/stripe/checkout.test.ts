@@ -1,6 +1,6 @@
 import type Stripe from 'stripe';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkoutSession, forgetCheckoutSession } from './checkout';
+import { checkoutSession, createSessionLookup, forgetCheckoutSession } from './checkout';
 
 const PAGE = 'https://checkout.stripe.com/c/pay/cs_test_1';
 const create = vi.fn();
@@ -109,5 +109,92 @@ describe('checkoutSession', () => {
     expect(await ask()).toEqual({ kind: 'stale' });
     expect(create).not.toHaveBeenCalled();
     expect(retrieve).not.toHaveBeenCalled();
+  });
+});
+
+describe('the bound on what Stripe is asked', () => {
+  let time = 0;
+  const lookups = () => createSessionLookup({ now: () => time });
+  const at = (id: string) => ({ ...deposit, id, created_at: new Date(time).toISOString() });
+  const down = Object.assign(new Error('down'), { type: 'StripeConnectionError' });
+
+  beforeEach(() => {
+    time = 0;
+  });
+
+  it('makes one call for 50 renders at once', async () => {
+    const { lookup } = lookups();
+    const all = await Promise.all(
+      Array.from({ length: 50 }, () => lookup(stripe, config, at('one'))),
+    );
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(retrieve).toHaveBeenCalledTimes(1);
+    expect(new Set(all.map(({ kind }) => kind))).toEqual(new Set(['session']));
+  });
+
+  it('asks once in 15 seconds while Stripe does not answer, however often it is asked', async () => {
+    create.mockRejectedValue(down);
+    const { lookup } = lookups();
+    const fifty = async () => {
+      for (let call = 0; call < 50; call += 1) {
+        expect(await lookup(stripe, config, at('one'))).toEqual({ kind: 'unanswered' });
+      }
+    };
+
+    await fifty();
+    expect(create).toHaveBeenCalledTimes(1);
+    time = 14_999;
+    await fifty();
+    expect(create).toHaveBeenCalledTimes(1);
+    time = 15_000;
+    await fifty();
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps an answer for 30 seconds from when it came', async () => {
+    let answer: (value: unknown) => void = () => {};
+    create.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const { lookup } = lookups();
+    const first = lookup(stripe, config, at('one'));
+    time = 60_000;
+    // Still the call that is under way, however long it takes.
+    const second = lookup(stripe, config, at('one'));
+    answer({ id: 'cs_test_1' });
+    await Promise.all([first, second]);
+    expect(create).toHaveBeenCalledTimes(1);
+
+    time = 89_999;
+    await lookup(stripe, config, at('one'));
+    expect(create).toHaveBeenCalledTimes(1);
+    time = 90_000;
+    await lookup(stripe, config, at('one'));
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not keep the answer of a call that was under way when it was told to forget', async () => {
+    const { lookup, forget } = lookups();
+    const first = lookup(stripe, config, at('one'));
+    forget('one');
+    const second = lookup(stripe, config, at('one'));
+    await Promise.all([first, second]);
+    expect(create).toHaveBeenCalledTimes(1);
+
+    await lookup(stripe, config, at('one'));
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('remembers 100 deposits and no more, the oldest going first', async () => {
+    const { lookup } = lookups();
+    for (let number = 0; number <= 100; number += 1) {
+      await lookup(stripe, config, at(`d${number}`));
+    }
+    create.mockClear();
+
+    await lookup(stripe, config, at('d100'));
+    await lookup(stripe, config, at('d1'));
+    expect(create).not.toHaveBeenCalled();
+    await lookup(stripe, config, at('d0'));
+    expect(create).toHaveBeenCalledTimes(1);
   });
 });

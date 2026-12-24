@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { Suspense } from 'react';
 import { Card } from '@/components/ui/card';
 import { DetailList } from '@/components/ui/detail-list';
 import type { Database } from '@/lib/database.types';
@@ -105,7 +106,12 @@ export function DepositPanel({ job, deposits, subcontractors, canManage }: Props
           {!isRefunded(deposit) && (
             <>
               {config && deposit.status === 'pending' && (
-                <Waiting deposit={deposit} config={config} canManage={canManage} />
+                // The answer of Stripe can take seconds: the page does not wait for it.
+                <Suspense
+                  fallback={<p className="text-sm text-slate-700">Loading the payment link…</p>}
+                >
+                  <Waiting deposit={deposit} config={config} canManage={canManage} />
+                </Suspense>
               )}
               {deposit.status === 'paid' && job.status !== 'done' && (
                 <p className="text-sm text-slate-700">

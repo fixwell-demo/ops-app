@@ -19,13 +19,18 @@ export const isRefunded = ({ refunded_at }: DepositRow): boolean => refunded_at 
 
 export function statusLabel(deposit: DepositRow): string {
   const { status, returned_at } = deposit;
-  if (isRefunded(deposit)) return status === 'refunded' ? 'Refunded' : 'Refund recorded';
+  if (isRefunded(deposit)) {
+    return status === 'refunded' ? 'Refunded' : 'Refund recorded, no further payout';
+  }
   return status === 'paid' && returned_at ? 'Payout returned, held again' : STATUS_LABELS[status];
 }
 
 /** The deposits in progress, or else the latest; the rest is history. Newest first. */
 export function splitDeposits(deposits: DepositRow[]) {
-  const active = deposits.filter(({ status }) => IN_PROGRESS.includes(status));
+  // A refunded one is over, whatever its status: the job can take a new request.
+  const active = deposits.filter(
+    (deposit) => IN_PROGRESS.includes(deposit.status) && !isRefunded(deposit),
+  );
   const current = active.length > 0 ? active : deposits.slice(0, 1);
   return {
     current,

@@ -167,6 +167,9 @@ test('a deposit is moved only by a signature of Stripe and by the office of its 
     expect(await call(request, 'fixwell.manager', 'release_deposit', release)).toBeNull();
     expect(await now()).toEqual(refunded);
 
+    // Refunded, the deposit no longer holds its job: a new one can be requested.
+    expect((await newDeposit(request, 'fixwell', job.id)).status).toBe('pending');
+
     await expectOutcome(request, stripeEvent('payout.canceled', refunded), 'applied');
     expect((await now()).status).toBe('refunded');
     expect(await call(request, 'fixwell.manager', 'release_deposit', release)).toBeNull();
@@ -300,4 +303,34 @@ test('payouts and refunds move a paid deposit only when they match and are in or
   expect(refunded.status).toBe('refunded');
   expect(await release()).toBeNull();
   expect(await now()).toEqual(refunded);
+});
+
+test('a payment that arrives after its request was closed is kept apart, to be refunded', async ({
+  request,
+}) => {
+  const job = await newJob(request, 'harbourline');
+  const pending = await newDeposit(request, 'harbourline', job.id);
+  const now = () => readDeposit(request, 'harbourline', pending.id);
+
+  await expectOutcome(request, stripeEvent('checkout.session.expired', pending), 'applied');
+  expect((await now()).status).toBe('expired');
+  await expectOutcome(request, stripeEvent('checkout.session.completed', pending), 'applied');
+  const late = await now();
+  expect(late.status).toBe('paid_late');
+  expect(
+    await select(request, 'harbourline.manager', 'outbound_events', {
+      'payload->data->>deposit_id': `eq.${pending.id}`,
+    }),
+  ).toEqual([]);
+
+  // Done or not, nothing of it can be paid out.
+  await markDone(request, 'harbourline', job.id);
+  expect(
+    await call(request, 'harbourline.manager', 'release_deposit', { p_deposit_id: pending.id }),
+  ).toBeNull();
+  expect(await now()).toEqual(late);
+  expect((await newDeposit(request, 'harbourline', job.id)).status).toBe('pending');
+
+  await expectOutcome(request, stripeEvent('charge.refunded', late), 'applied');
+  expect((await now()).status).toBe('refunded');
 });

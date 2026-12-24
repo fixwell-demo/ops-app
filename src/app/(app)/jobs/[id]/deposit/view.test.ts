@@ -41,9 +41,9 @@ describe('a refunded deposit', () => {
 
   it.each([
     ['refunded', 'Refunded'],
-    ['pending', 'Refund recorded'],
-    ['released', 'Refund recorded'],
-    ['paid_out', 'Refund recorded'],
+    ['pending', 'Refund recorded, no further payout'],
+    ['released', 'Refund recorded, no further payout'],
+    ['paid_out', 'Refund recorded, no further payout'],
   ] as const)('with status %s says "%s"', (status, label) => {
     const one = deposit({ status, refunded_at, returned_at: '2027-01-03T00:00:00Z' });
 
@@ -61,7 +61,7 @@ describe('splitDeposits', () => {
     expect(splitDeposits([])).toEqual({ current: [], history: [], inProgress: false });
   });
 
-  it.each(['expired', 'paid_out', 'refunded', 'failed'] as const)(
+  it.each(['expired', 'paid_out', 'refunded', 'failed', 'paid_late'] as const)(
     'shows a %s latest deposit, and allows another',
     (status) => {
       const latest = deposit({ id: 'b', status });
@@ -70,6 +70,19 @@ describe('splitDeposits', () => {
       expect(splitDeposits([latest, older])).toEqual({
         current: [latest],
         history: [older],
+        inProgress: false,
+      });
+    },
+  );
+
+  it.each(['pending', 'paid', 'released'] as const)(
+    'does not count a refunded %s deposit as in progress',
+    (status) => {
+      const refunded = deposit({ status, refunded_at: '2027-01-04T00:00:00Z' });
+
+      expect(splitDeposits([refunded])).toEqual({
+        current: [refunded],
+        history: [],
         inProgress: false,
       });
     },
