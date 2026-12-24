@@ -12,6 +12,10 @@ import { parseEnv } from 'node:util';
 const FILE = '.env.local';
 const FUNCTIONS_FILE = 'supabase/functions/.env';
 const COMPANY_SLUG = 'fixwell';
+// The local gateway appends its own address to x-forwarded-for, so every local caller would
+// share one allowance of refused requests. It passes this header through as sent, which lets
+// the tests be a caller each. Not copied to .env.local: the app keeps its default.
+const CLIENT_IP_HEADER = 'cf-connecting-ip';
 
 // Name printed by `supabase status -o env` -> name the app reads. Public values only.
 const NAMES = {
@@ -64,6 +68,7 @@ export function inboundValues(
     INBOUND_HMAC_SECRET:
       current.INBOUND_HMAC_SECRET || parseEnv(localFile).INBOUND_HMAC_SECRET || generate(),
     INBOUND_COMPANY_SLUG: current.INBOUND_COMPANY_SLUG || COMPANY_SLUG,
+    CLIENT_IP_HEADER: current.CLIENT_IP_HEADER || CLIENT_IP_HEADER,
   };
 }
 

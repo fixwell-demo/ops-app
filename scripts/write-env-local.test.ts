@@ -36,19 +36,22 @@ describe('mergeEnvFile', () => {
 describe('inboundValues', () => {
   const generate = () => 'generated-not-real';
 
-  it('generates a secret and names the demo company', () => {
+  it('generates a secret, names the demo company and the caller-address header', () => {
     expect(inboundValues('', '', generate)).toEqual({
       INBOUND_HMAC_SECRET: 'generated-not-real',
       INBOUND_COMPANY_SLUG: 'fixwell',
+      CLIENT_IP_HEADER: 'cf-connecting-ip',
     });
   });
 
   it('keeps what the function file holds', () => {
-    const current = 'INBOUND_HMAC_SECRET=kept-not-real\nINBOUND_COMPANY_SLUG=harbourline\n';
+    const current =
+      'INBOUND_HMAC_SECRET=kept-not-real\nINBOUND_COMPANY_SLUG=harbourline\nCLIENT_IP_HEADER=x-real-ip\n';
 
     expect(inboundValues(current, 'INBOUND_HMAC_SECRET=other\n', generate)).toEqual({
       INBOUND_HMAC_SECRET: 'kept-not-real',
       INBOUND_COMPANY_SLUG: 'harbourline',
+      CLIENT_IP_HEADER: 'x-real-ip',
     });
   });
 

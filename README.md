@@ -78,6 +78,30 @@ page is rendered.
 - On a signal the page has its server-rendered data read again, so what a visitor sees is always what row-level security returns to them.
 - Migration: `supabase/migrations/20261224105135_realtime_job_board.sql`. Tests: `supabase/tests/080_realtime_jobs.test.sql` and `e2e/board.spec.ts`.
 
+## Inbound webhook
+
+Another system delivers a new inquiry to the Edge Function `supabase/functions/inbound-inquiry/`: a `POST` of an `inquiry.created` event (`contracts/inquiry.created.json`) with `X-Fixwell-Event`, `X-Fixwell-Delivery`, `X-Fixwell-Timestamp` (unix seconds) and `X-Fixwell-Signature`, which is `sha256=` plus the hex HMAC-SHA256 of `<timestamp>.<raw body>` with a shared secret.
+
+Checks, in order: method, callers refused too often (best effort, per function instance), size (16 KiB), signature and timestamp (within 300 seconds) over the raw bytes, then the event header and the schema. Nothing unverified is parsed.
+
+| Status | When |
+|---|---|
+| 202, 200 | accepted; already delivered (same `inquiry_id`) |
+| 401, 422 | signature or timestamp refused; event not valid |
+| 405, 413, 429 | not `POST`; over 16 KiB; refused too often |
+| 503 | database unavailable: deliver again |
+
+The event `id` is the idempotency key: retries and replays create no second inquiry. The delivery log (`inbound_events`, readable by the company's office roles) keeps a masked summary of the sender; function logs hold the delivery id, outcome, status and duration.
+
+To try it locally, run `npm run stack:start` and `npm run env:local`, then:
+
+```sh
+node scripts/send-inquiry.mjs --fixture plumbing                       # 202
+node scripts/send-inquiry.mjs --fixture plumbing --keep-id --repeat 2  # the second is 200
+node scripts/send-inquiry.mjs --fixture plumbing --bad-signature       # 401
+node scripts/send-inquiry.mjs --fixture plumbing --stale               # 401
+```
+
 ## Running it locally
 
 Prerequisites: Node 22 and Docker.
@@ -110,7 +134,8 @@ It covers:
 - pgTAP database tests: every row-level security policy for every role, from both companies
 - Playwright on desktop and on a 375 px phone viewport: sign-in per role, tenant
   isolation, the inquiry-to-job workflow, session protection, the live job board across two
-  sessions and two companies
+  sessions and two companies; and once over plain HTTP, the inbound webhook with bad
+  signatures, replays and concurrent deliveries
 
 ## Configuration
 
